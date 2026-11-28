@@ -11,7 +11,6 @@ from sqlalchemy.pool import StaticPool
 
 from app.ai.guided import GuidedRecitation
 from app.ai.live import LiveRecitation, StableWords
-from app.ai.recitation_difficulty import RecitationDifficulty
 from app.ai.reference import load_reference
 from app.db import Base, get_db
 from app.main import app
@@ -41,17 +40,17 @@ def test_annotations_preserve_raw_indices_and_targeted_retry():
 
 
 @pytest.mark.parametrize(("variant", "accepted"), [
-    ("المغضووب", {RecitationDifficulty.BEGINNER, RecitationDifficulty.INTERMEDIATE}),
-    ("المغغضوب", {RecitationDifficulty.BEGINNER}),
+    ("المغضووب", {3, 6}),
+    ("المغغضوب", {3}),
 ])
 def test_guided_difficulty_differs_on_the_same_stable_words(variant, accepted):
-    for level in RecitationDifficulty:
+    for level in (3, 6, 10):
         guided = GuidedRecitation({1: "غَيْرِ ٱلْمَغْضُوبِ عَلَيْهِمْ"}, difficulty=level)
         guided.accept([SpokenWord("غير", 0.02, 0.2), SpokenWord(variant, 0.3, 0.6),
                        SpokenWord("عليهم", 0.7, 1.1)], final=True)
         assert guided.completed is (level in accepted)
         assert guided.mistakes == {}
-        if level == RecitationDifficulty.INTERMEDIATE and level not in accepted:
+        if level == 6 and level not in accepted:
             assert guided.snapshot()["repeat_word"] == 1
             guided.accept(["المغضوب", "عليهم"], final=True)
             assert guided.completed
@@ -59,7 +58,7 @@ def test_guided_difficulty_differs_on_the_same_stable_words(variant, accepted):
 
 
 def test_intermediate_boundary_variant_requires_independent_repeat_and_an_anchor():
-    guided = GuidedRecitation({1: "رَبِّ ٱلْعَٰلَمِينَ"}, difficulty=RecitationDifficulty.INTERMEDIATE)
+    guided = GuidedRecitation({1: "رَبِّ ٱلْعَٰلَمِينَ"}, difficulty=6)
     candidate = SpokenWord("العالميين", 0.3, 0.8)
     guided.accept([SpokenWord("رب", 0.02, 0.22), candidate], final=True)
     assert guided.snapshot()["repeat_word"] == 1
@@ -71,7 +70,7 @@ def test_intermediate_boundary_variant_requires_independent_repeat_and_an_anchor
     assert guided.completed
 
 
-@pytest.mark.parametrize("level", list(RecitationDifficulty))
+@pytest.mark.parametrize("level", [3, 5, 6, 10])
 def test_guided_targeted_variant_depends_on_difficulty(level):
     guided = GuidedRecitation({1: "غَيْرِ ٱلْمَغْضُوبِ عَلَيْهِمْ"}, difficulty=level)
     guided.accept(["غير", "عليهم"])
@@ -79,35 +78,34 @@ def test_guided_targeted_variant_depends_on_difficulty(level):
     for reliability in (True, False, True, True):
         guided.begin_segment(ayah=1, word_index=1)
         guided.accept([SpokenWord("المغضووب", 0.03, 0.6, reliable=reliability)], final=True)
-        if level == RecitationDifficulty.EXPERT:
+        if level == 10:
             assert guided.retry_result == "incorrect"
         elif guided.mistakes[1]["corrected"]:
             assert guided.retry_result == "correct"
             assert (reliability and not guided.blocked)
             break
         else:
-            assert level == RecitationDifficulty.INTERMEDIATE
+            assert level == 6
             assert guided.retry_result == "repeat"
-    assert guided.mistakes[1]["corrected"] is (level != RecitationDifficulty.EXPERT)
+    assert guided.mistakes[1]["corrected"] is (level != 10)
     assert guided.mistakes[1]["type"] == "skipped"
 
 
-def test_beginner_does_not_credit_weak_or_known_distinct_variants():
+def test_gentle_does_not_credit_weak_or_known_distinct_variants():
     for candidate, vocabulary in (
         (SpokenWord("المغضووب", 0.3, 0.6, reliable=False), None),
         (SpokenWord("المغضووب", 0.3, 0.6), {"المغضووب"}),
     ):
         guided = GuidedRecitation({1: "غير المغضوب عليهم"},
-                                  difficulty=RecitationDifficulty.BEGINNER, vocabulary=vocabulary)
+                                  difficulty=3, vocabulary=vocabulary)
         guided.accept([SpokenWord("غير", 0.02, 0.2), candidate,
                        SpokenWord("عليهم", 0.7, 1.1)], final=True)
         assert guided.states == {0: "matched"}
         assert not guided.mistakes
 
 
-def test_intermediate_exact_repetition_replaces_a_pending_close_word():
-    guided = GuidedRecitation({1: "غير المغضوب عليهم"},
-                              difficulty=RecitationDifficulty.INTERMEDIATE)
+def test_level_6_exact_repetition_replaces_a_pending_close_word():
+    guided = GuidedRecitation({1: "غير المغضوب عليهم"}, difficulty=6)
     guided.accept(["غير", "المغغضوب"])
     assert guided.snapshot()["repeat_word"] == 1
     guided.accept(["المغضوب", "عليهم"])
@@ -115,7 +113,7 @@ def test_intermediate_exact_repetition_replaces_a_pending_close_word():
     assert not guided.mistakes
 
 
-@pytest.mark.parametrize("level", list(RecitationDifficulty))
+@pytest.mark.parametrize("level", range(1, 11))
 def test_short_words_and_clear_substitutions_follow_the_existing_gate(level):
     guided = GuidedRecitation({1: "قُلْ هُوَ أَحَدٌ"}, difficulty=level)
     guided.accept(["قُلْ", "كتاب", "أَحَدٌ"])
@@ -675,16 +673,17 @@ def receive_event(ws, expected):
     pytest.fail(f"Did not receive {expected}")
 
 
-def test_guided_difficulty_defaults_to_expert_and_rejects_invalid_values(streaming_client):
+def test_guided_difficulty_defaults_to_5_and_rejects_invalid_values(streaming_client):
     client, _ = streaming_client
     token = register(client)
     start = {"token": token, "surah": 1, "from_ayah": 1, "guided": True}
-    with client.websocket_connect("/recite/live") as ws:
-        ws.send_json({**start, "difficulty": "unlimited"})
-        assert ws.receive_json()["type"] == "error"
+    for bad in ("unlimited", 0, 11, True):
+        with client.websocket_connect("/recite/live") as ws:
+            ws.send_json({**start, "difficulty": bad})
+            assert ws.receive_json()["type"] == "error"
     with client.websocket_connect("/recite/live") as ws:
         ws.send_json(start)
-        assert receive_event(ws, "ready")["difficulty"] == "expert"
+        assert receive_event(ws, "ready")["difficulty"] == 5
         ws.send_json({"type": "stop"})
         receive_event(ws, "finished")
 
@@ -700,10 +699,10 @@ def test_guided_cannot_change_difficulty_during_pause_and_resume(streaming_clien
 
     monkeypatch.setattr(fake, "transcribe_words", transcribe)
     start = {"token": register(client), "surah": 1, "from_ayah": 3,
-             "guided": True, "difficulty": "intermediate"}
+             "guided": True, "difficulty": 6}
     with client.websocket_connect("/recite/live") as ws:
         ws.send_json(start)
-        assert receive_event(ws, "ready")["difficulty"] == "intermediate"
+        assert receive_event(ws, "ready")["difficulty"] == 6
         for _ in range(2):
             ws.send_bytes(np.full(16000, 6000, dtype="<i2").tobytes())
             receive_event(ws, "feedback")
@@ -711,7 +710,7 @@ def test_guided_cannot_change_difficulty_during_pause_and_resume(streaming_clien
         paused = receive_event(ws, "paused")
         assert paused["repeat_word"] == 1
         assert paused["current_ayah"] == 3
-        ws.send_json({"type": "resume", "difficulty": "expert"})
+        ws.send_json({"type": "resume", "difficulty": 10})
         receive_event(ws, "resumed")
         for _ in range(2):
             ws.send_bytes(np.full(16000, 8000, dtype="<i2").tobytes())
@@ -722,8 +721,7 @@ def test_guided_cannot_change_difficulty_during_pause_and_resume(streaming_clien
         receive_event(ws, "finished")
 
 
-@pytest.mark.parametrize(("difficulty", "outcome"), [("beginner", "correct"),
-                                                    ("intermediate", "repeat")])
+@pytest.mark.parametrize(("difficulty", "outcome"), [(3, "correct"), (6, "repeat")])
 def test_guided_wire_retry_accepts_a_supported_exact_word_by_level(
     streaming_client, monkeypatch, difficulty, outcome,
 ):
@@ -759,7 +757,7 @@ def test_guided_wire_retry_accepts_a_supported_exact_word_by_level(
 
 
 @pytest.mark.parametrize(("difficulty", "advances"), [
-    ("beginner", (True, True)), ("intermediate", (False, True)), ("expert", (False, False)),
+    (3, (True, True)), (6, (False, True)), (10, (False, False)),
 ])
 def test_wider_guided_policy_on_identical_websocket_audio(streaming_client, monkeypatch, difficulty, advances):
     client, fake = streaming_client
@@ -784,10 +782,10 @@ def test_wider_guided_policy_on_identical_websocket_audio(streaming_client, monk
             result = receive_event(ws, "finished")
             assert result["current_ayah"] == (2 if advanced else 1)
             assert result["matched_words"] == (4 if advanced else 1)
-            if difficulty != "expert":
+            if difficulty < 10:
                 assert not result["mistakes"]
             else:
-                # The shipped Expert path can turn discarded ambiguity into
+                # The shipped strict path can turn discarded ambiguity into
                 # omissions when later reliable words arrive in the batch.
                 assert [(m["word_index"], m["type"]) for m in result["mistakes"]] == [
                     (1, "skipped"), (2, "skipped"),

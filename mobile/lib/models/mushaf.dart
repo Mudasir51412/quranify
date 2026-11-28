@@ -116,6 +116,8 @@ class MushafBook {
     for (final page in pages) {
       for (final token in page.tokens.where((token) => !token.isEnding)) {
         _surahEnd[token.surah] = page.number;
+        _ayahPages.putIfAbsent(
+            token.surah * 1000 + token.ayah, () => page.number);
         for (final index in token.indices) {
           _wordPages.putIfAbsent(
             _wordKey(token.surah, token.ayah, index),
@@ -147,6 +149,7 @@ class MushafBook {
   final List<String> juzNames;
   late final List<MushafPage> pages;
   final _wordPages = <int, int>{};
+  final _ayahPages = <int, int>{};
   final _wordAnchors = <int, MushafToken>{};
   final _surahEnd = <int, int>{};
 
@@ -178,6 +181,7 @@ class MushafBook {
       identical(_wordAnchors[_wordKey(token.surah, token.ayah, index)], token);
 
   int pageForAyah(int surah, int ayah) =>
+      _ayahPages[surah * 1000 + ayah] ??
       pageFor((surah: surah, ayah: ayah, index: 0))!;
 }
 

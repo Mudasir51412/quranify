@@ -36,6 +36,7 @@ class SpokenWord:
     # Decoder evidence just below the ordinary word-confidence gate, from a
     # speech segment that still meets both existing segment-quality checks.
     borderline: bool = False
+    probability: float | None = None
 
 
 @dataclass(frozen=True)

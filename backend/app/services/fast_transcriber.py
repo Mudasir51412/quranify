@@ -88,6 +88,7 @@ class FasterWhisperTranscriber:
                         words.append(SpokenWord(
                             text, w.start, min(w.end, duration),
                             reliable=w.probability >= 0.65 and speech_supported,
-                            borderline=0.50 <= w.probability < 0.65 and speech_supported,
+                            borderline=0.30 <= w.probability < 0.65 and speech_supported,
+                            probability=float(w.probability),
                         ))
             return words

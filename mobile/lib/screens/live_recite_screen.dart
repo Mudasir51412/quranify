@@ -31,7 +31,7 @@ class ReciteScreen extends StatefulWidget {
   final int? initialAyah;
   final bool active;
   final LiveRecitationSession Function(
-      ApiClient, int, int, RecitationDifficulty)? sessionFactory;
+      ApiClient, int, int, int)? sessionFactory;
   final AudioService? audio;
   final Future<MushafBook?> Function()? loadMushaf;
 
@@ -48,12 +48,13 @@ class _ReciteScreenState extends State<ReciteScreen>
   late bool _hifz;
   final _scroll = ScrollController();
   final _pager = PageController(keepPage: false);
+  final _transform = TransformationController();
   final _cursorKey = GlobalKey();
   List<SurahMeta> _surahs = [];
   List<AyahText> _ayahs = [];
   MushafBook? _mushaf;
   int? _visiblePage;
-  bool _enlarged = false;
+  bool _isZoomed = false;
   bool _loading = true;
   bool _foreground = true;
   bool _leaving = false;
@@ -78,12 +79,20 @@ class _ReciteScreenState extends State<ReciteScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _transform.addListener(_onTransformChanged);
     _app = context.read<AppState>();
     _audio = widget.audio ?? AudioService();
     _surah = widget.initialSurah ?? _app.user?.lastSurah ?? 112;
     _fromAyah = widget.initialAyah ?? _app.user?.lastAyah ?? 1;
     _hifz = _app.user?.mode == 'hafiz';
     unawaited(_load());
+  }
+
+  void _onTransformChanged() {
+    final zoomed = _transform.value.getMaxScaleOnAxis() > 1.05;
+    if (zoomed != _isZoomed && mounted) {
+      setState(() => _isZoomed = zoomed);
+    }
   }
 
   Future<void> _load() async {
@@ -134,6 +143,7 @@ class _ReciteScreenState extends State<ReciteScreen>
     _feedback = null;
     _finished = false;
     _sessionError = null;
+    _transform.value = Matrix4.identity();
     if (_scroll.hasClients) _scroll.jumpTo(0);
     _visiblePage = _mushaf?.pageForAyah(_surah, _fromAyah);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -363,6 +373,8 @@ class _ReciteScreenState extends State<ReciteScreen>
     WidgetsBinding.instance.removeObserver(this);
     final session = _session;
     if (session != null) unawaited(session.close());
+    _transform.removeListener(_onTransformChanged);
+    _transform.dispose();
     _audio.dispose();
     _scroll.dispose();
     _pager.dispose();
@@ -371,6 +383,10 @@ class _ReciteScreenState extends State<ReciteScreen>
 
   @override
   Widget build(BuildContext context) {
+    final settingsHifz = context.watch<AppState>().user?.mode == 'hafiz';
+    if (!_busy) {
+      _hifz = settingsHifz;
+    }
     final passage = _ayahs.where((a) => a.ayah >= _fromAyah).toList();
     final repeatWord = _feedback?.repeatWord;
     final status = switch (_phase) {
@@ -411,7 +427,10 @@ class _ReciteScreenState extends State<ReciteScreen>
         }
       },
       child: Scaffold(
-        appBar: AppBar(title: const Text('Recite')),
+        appBar: AppBar(
+          toolbarHeight: 46,
+          title: const Text('Recite'),
+        ),
         body: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -445,7 +464,7 @@ class _ReciteScreenState extends State<ReciteScreen>
               SafeArea(
                 top: false,
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -458,7 +477,7 @@ class _ReciteScreenState extends State<ReciteScreen>
                                 color: Theme.of(context).colorScheme.error,
                               ),
                       ),
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 6),
                       if (_busy &&
                           _phase != _Phase.connecting &&
                           _phase != _Phase.stopping)
@@ -522,71 +541,85 @@ class _ReciteScreenState extends State<ReciteScreen>
           children: [
             IconButton(
               tooltip: 'Previous printed page',
+              visualDensity: VisualDensity.compact,
               onPressed: shown == first
                   ? null
-                  : () => _pager.previousPage(
-                      duration: const Duration(milliseconds: 180),
-                      curve: Curves.easeOut),
+                  : () {
+                      _transform.value = Matrix4.identity();
+                      _pager.previousPage(
+                          duration: const Duration(milliseconds: 180),
+                          curve: Curves.easeOut);
+                    },
               icon: const Icon(Icons.chevron_right),
             ),
             Text('Page $shown', key: const Key('mushaf-page-current')),
             IconButton(
               tooltip: 'Next printed page',
+              visualDensity: VisualDensity.compact,
               onPressed: shown == last
                   ? null
-                  : () => _pager.nextPage(
-                      duration: const Duration(milliseconds: 180),
-                      curve: Curves.easeOut),
+                  : () {
+                      _transform.value = Matrix4.identity();
+                      _pager.nextPage(
+                          duration: const Duration(milliseconds: 180),
+                          curve: Curves.easeOut);
+                    },
               icon: const Icon(Icons.chevron_left),
-            ),
-            IconButton(
-              tooltip: _enlarged ? 'Fit page width' : 'Enlarge printed page',
-              onPressed: () => setState(() => _enlarged = !_enlarged),
-              icon: Icon(_enlarged ? Icons.zoom_out : Icons.zoom_in),
             ),
           ],
         ),
         Expanded(
-          child: Directionality(
-            textDirection: TextDirection.rtl,
-            child: PageView.builder(
-              controller: _pager,
-              physics: _enlarged ? const NeverScrollableScrollPhysics() : null,
-              itemCount: last - first + 1,
-              onPageChanged: (index) {
-                final shown = first + index;
-                if (_visiblePage != shown) setState(() => _visiblePage = shown);
-              },
-              itemBuilder: (context, index) {
-                final page = book.page(first + index);
-                return LayoutBuilder(builder: (context, constraints) {
-                  final width = math.min(560.0, constraints.maxWidth);
-                  return Align(
-                    alignment: Alignment.topCenter,
-                    child: SizedBox(
-                        width: width,
-                        child: SingleChildScrollView(
-                          primary: false,
+          child: ColoredBox(
+            color: Colors.white,
+            child: Directionality(
+              textDirection: TextDirection.rtl,
+              child: PageView.builder(
+                controller: _pager,
+                physics:
+                    _isZoomed ? const NeverScrollableScrollPhysics() : null,
+                itemCount: last - first + 1,
+                onPageChanged: (index) {
+                  final shown = first + index;
+                  _transform.value = Matrix4.identity();
+                  if (_visiblePage != shown) setState(() => _visiblePage = shown);
+                },
+                itemBuilder: (context, index) {
+                  final page = book.page(first + index);
+                  return LayoutBuilder(builder: (context, constraints) {
+                    final width = math.min(600.0, constraints.maxWidth);
+                    return InteractiveViewer(
+                      transformationController: _transform,
+                      minScale: 1.0,
+                      maxScale: 3.0,
+                      panEnabled: _isZoomed,
+                      scaleEnabled: true,
+                      onInteractionEnd: (_) {
+                        if (_transform.value.getMaxScaleOnAxis() < 1.04) {
+                          _transform.value = Matrix4.identity();
+                        }
+                      },
+                      child: Center(
+                        child: SizedBox(
+                          width: width,
                           child: SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            physics: _enlarged
-                                ? null
-                                : const NeverScrollableScrollPhysics(),
-                            child: SizedBox(
-                              width: width * (_enlarged ? 1.48 : 1),
-                              child: MushafSheet(
-                                key: ValueKey('mushaf-sheet-${page.number}'),
-                                book: book,
-                                page: page,
-                                hideCatchword: _hifz,
-                                wordBuilder: _buildPrintedToken,
-                              ),
+                            primary: false,
+                            physics: _isZoomed
+                                ? const NeverScrollableScrollPhysics()
+                                : null,
+                            child: MushafSheet(
+                              key: ValueKey('mushaf-sheet-${page.number}'),
+                              book: book,
+                              page: page,
+                              hideCatchword: _hifz,
+                              wordBuilder: _buildPrintedToken,
                             ),
                           ),
-                        )),
-                  );
-                });
-              },
+                        ),
+                      ),
+                    );
+                  });
+                },
+              ),
             ),
           ),
         ),
@@ -743,71 +776,77 @@ class _ReciteScreenState extends State<ReciteScreen>
 
   Widget _selection() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (_surahs.isNotEmpty)
-            DropdownButtonFormField<int>(
-              key: ValueKey('surah-$_surah'),
-              initialValue: _surah,
-              isExpanded: true,
-              decoration: const InputDecoration(labelText: 'Surah'),
-              items: [
-                for (final s in _surahs)
-                  DropdownMenuItem(
-                    value: s.number,
-                    child: Text('${s.number}. ${s.nameEn}'),
+          if (_surahs.isNotEmpty || _ayahs.isNotEmpty)
+            Row(
+              children: [
+                if (_surahs.isNotEmpty)
+                  Expanded(
+                    flex: 3,
+                    child: DropdownButtonFormField<int>(
+                      key: ValueKey('surah-$_surah'),
+                      initialValue: _surah,
+                      isExpanded: true,
+                      isDense: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Surah',
+                        contentPadding: EdgeInsets.symmetric(vertical: 4),
+                      ),
+                      items: [
+                        for (final s in _surahs)
+                          DropdownMenuItem(
+                            value: s.number,
+                            child: Text('${s.number}. ${s.nameEn}',
+                                overflow: TextOverflow.ellipsis),
+                          ),
+                      ],
+                      onChanged: _loading
+                          ? null
+                          : (value) {
+                              if (value == null || value == _surah) return;
+                              _surah = value;
+                              _fromAyah = 1;
+                              unawaited(_stopPlayback());
+                              unawaited(_load());
+                            },
+                    ),
+                  ),
+                if (_surahs.isNotEmpty && _ayahs.isNotEmpty)
+                  const SizedBox(width: 8),
+                if (_ayahs.isNotEmpty)
+                  Expanded(
+                    flex: 2,
+                    child: DropdownButtonFormField<int>(
+                      key: ValueKey('from-$_surah-$_fromAyah'),
+                      initialValue: _fromAyah,
+                      isExpanded: true,
+                      isDense: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Starting ayah',
+                        contentPadding: EdgeInsets.symmetric(vertical: 4),
+                      ),
+                      items: [
+                        for (final a in _ayahs)
+                          DropdownMenuItem(
+                            value: a.ayah,
+                            child: Text('Ayah ${a.ayah}'),
+                          ),
+                      ],
+                      onChanged: (value) {
+                        if (value == null || value == _fromAyah) return;
+                        unawaited(_stopPlayback());
+                        setState(() {
+                          _fromAyah = value;
+                          _resetFeedback();
+                        });
+                      },
+                    ),
                   ),
               ],
-              onChanged: _loading
-                  ? null
-                  : (value) {
-                      if (value == null || value == _surah) return;
-                      _surah = value;
-                      _fromAyah = 1;
-                      unawaited(_stopPlayback());
-                      unawaited(_load());
-                    },
             ),
-          if (_ayahs.isNotEmpty)
-            DropdownButtonFormField<int>(
-              key: ValueKey('from-$_surah-$_fromAyah'),
-              initialValue: _fromAyah,
-              isExpanded: true,
-              decoration: const InputDecoration(labelText: 'Starting ayah'),
-              items: [
-                for (final a in _ayahs)
-                  DropdownMenuItem(
-                    value: a.ayah,
-                    child: Text('Ayah ${a.ayah}'),
-                  ),
-              ],
-              onChanged: (value) {
-                if (value == null || value == _fromAyah) return;
-                unawaited(_stopPlayback());
-                setState(() {
-                  _fromAyah = value;
-                  _resetFeedback();
-                });
-              },
-            ),
-          const SizedBox(height: 8),
-          SegmentedButton<bool>(
-            segments: const [
-              ButtonSegment(value: false, label: Text('Normal')),
-              ButtonSegment(value: true, label: Text('Hifz')),
-            ],
-            selected: {_hifz},
-            onSelectionChanged: (selected) {
-              if (_hifz == selected.single) return;
-              unawaited(_stopPlayback());
-              setState(() {
-                _hifz = selected.single;
-                _resetFeedback();
-              });
-            },
-          ),
         ],
       ),
     );

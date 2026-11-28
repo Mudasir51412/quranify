@@ -65,6 +65,48 @@ class AudioService {
     if (!_disposed && version == _playbackVersion) await _player.play();
   }
 
+  /// Plays [url] and returns `true` only if playback reached the end
+  /// without being paused, stopped, or superseded.
+  Future<bool> playUrlUntilComplete(String url) async {
+    final version = ++_playbackVersion;
+    await _player.stop();
+    if (_disposed || version != _playbackVersion) return false;
+    await _player.setUrl(url);
+    if (_disposed || version != _playbackVersion) return false;
+    await _player.play();
+    if (_disposed || version != _playbackVersion) return false;
+    if (_player.processingState == ProcessingState.completed) return true;
+    final state = await _player.playerStateStream.firstWhere((s) =>
+        _disposed ||
+        version != _playbackVersion ||
+        s.processingState == ProcessingState.completed ||
+        !s.playing);
+    return !_disposed &&
+        version == _playbackVersion &&
+        state.processingState == ProcessingState.completed;
+  }
+
+  Future<bool> resumePlaybackUntilComplete() async {
+    final version = ++_playbackVersion;
+    if (_disposed) return false;
+    await _player.play();
+    if (_disposed || version != _playbackVersion) return false;
+    if (_player.processingState == ProcessingState.completed) return true;
+    final state = await _player.playerStateStream.firstWhere((s) =>
+        _disposed ||
+        version != _playbackVersion ||
+        s.processingState == ProcessingState.completed ||
+        !s.playing);
+    return !_disposed &&
+        version == _playbackVersion &&
+        state.processingState == ProcessingState.completed;
+  }
+
+  Future<void> pausePlayback() {
+    _playbackVersion++;
+    return _player.pause();
+  }
+
   Future<void> playFile(String path) async {
     final version = ++_playbackVersion;
     await _player.setFilePath(path);

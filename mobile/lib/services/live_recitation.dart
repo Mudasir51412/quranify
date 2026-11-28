@@ -75,7 +75,7 @@ class LiveRecitationSession {
     required this.api,
     required this.surah,
     required this.fromAyah,
-    this.difficulty = RecitationDifficulty.expert,
+    this.difficulty = RecitationDifficulty.defaultLevel,
     AudioRecorder? recorder,
     WebSocketChannel Function(Uri)? connect,
   })  : _recorder = recorder ?? AudioRecorder(),
@@ -84,7 +84,7 @@ class LiveRecitationSession {
   final ApiClient api;
   final int surah;
   final int fromAyah;
-  final RecitationDifficulty difficulty;
+  final int difficulty;
   final AudioRecorder _recorder;
   final WebSocketChannel Function(Uri) _connect;
   final _result = Completer<LiveFeedback?>();
@@ -165,7 +165,7 @@ class LiveRecitationSession {
           'surah': surah,
           'from_ayah': fromAyah,
           'guided': true,
-          'difficulty': difficulty.name,
+          'difficulty': difficulty,
         }),
       );
     } on ApiException catch (error) {
@@ -190,7 +190,8 @@ class LiveRecitationSession {
             _fail('Update the Quranify backend to use guided recitation.');
             return;
           }
-          if ((json['difficulty'] ?? 'expert') != difficulty.name) {
+          if ((json['difficulty'] ?? RecitationDifficulty.defaultLevel) !=
+              difficulty) {
             _fail(
                 'Update the Quranify backend to use this recitation difficulty.');
             return;

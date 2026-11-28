@@ -1,18 +1,50 @@
 /// Data models mirroring the Quranify FastAPI responses.
 library;
 
-enum RecitationDifficulty {
-  beginner('Beginner'),
-  intermediate('Intermediate'),
-  expert('Expert');
+abstract final class RecitationDifficulty {
+  static const int minLevel = 1;
+  static const int maxLevel = 10;
+  static const int defaultLevel = 5;
 
-  const RecitationDifficulty(this.label);
-  final String label;
+  static int clamp(int level) => level.clamp(minLevel, maxLevel);
 
-  static RecitationDifficulty fromStored(Object? value) => values.firstWhere(
-        (difficulty) => difficulty.name == value,
-        orElse: () => expert,
-      );
+  static String tierName(int level) => switch (clamp(level)) {
+        <= 2 => 'Very Gentle',
+        <= 4 => 'Gentle',
+        <= 6 => 'Balanced',
+        <= 8 => 'Focused',
+        <= 9 => 'Strict',
+        _ => 'Exact',
+      };
+
+  static String label(int level) =>
+      'Level ${clamp(level)} · ${tierName(level)}';
+
+  static String description(int level) => switch (clamp(level)) {
+        <= 2 =>
+          'Maximum forgiveness for hesitations, pauses, and beginner slips.',
+        <= 4 =>
+          'Forgives common letter/vowel variations, echoes, splits, and pauses.',
+        <= 6 =>
+          'Balanced: catches wrong or skipped words while forgiving minor slips.',
+        <= 8 =>
+          'Requires steady pacing and near-exact words with repeat checks.',
+        <= 9 =>
+          'Near-exact recitation; only minor low-confidence exact words pass.',
+        _ => 'Strictest mode: exact word recognition only.',
+      };
+
+  static int fromStored(Object? value) {
+    if (value is int && value >= minLevel && value <= maxLevel) {
+      return value;
+    }
+    return switch (value) {
+      'beginner' => 3,
+      'intermediate' => 6,
+      'expert' => 10,
+      _ => defaultLevel,
+    };
+  }
 }
 
 class UserProfile {

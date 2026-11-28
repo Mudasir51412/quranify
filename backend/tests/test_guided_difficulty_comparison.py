@@ -9,7 +9,6 @@ from dataclasses import dataclass, fields
 import pytest
 
 from app.ai.guided import GuidedRecitation
-from app.ai.recitation_difficulty import RecitationDifficulty
 from app.services.transcriber import SpokenWord
 
 
@@ -61,7 +60,7 @@ def word(text: str, index: int, support: str = "reliable") -> SpokenWord:
                       reliable=support == "reliable", stable=support != "tentative", **metadata)
 
 
-def run_case(case: Case, level: RecitationDifficulty) -> bool:
+def run_case(case: Case, level: int) -> bool:
     tokens = case.ayah.split()
     if case.isolated:
         guided = GuidedRecitation({1: tokens[case.target]}, difficulty=level)
@@ -80,17 +79,20 @@ def run_case(case: Case, level: RecitationDifficulty) -> bool:
 
 
 def comparison():
-    return {level.value: [case.name for case in BENIGN if run_case(case, level)]
-            for level in RecitationDifficulty}
+    return {level: [case.name for case in BENIGN if run_case(case, level)]
+            for level in range(1, 11)}
 
 
 def test_stop_counts_on_fixed_controlled_cases():
-    assert {level: len(stops) for level, stops in comparison().items()} == {
-        "beginner": 5, "intermediate": 11, "expert": 16,
-    }
+    stops = comparison()
+    for level in range(1, 10):
+        assert set(stops[level]) <= set(stops[level + 1])
+    assert len(stops[1]) <= 3
+    assert len(stops[1]) < len(stops[5]) < len(stops[10])
+    assert len(stops[10]) == 16
 
 
-@pytest.mark.parametrize("level", list(RecitationDifficulty))
+@pytest.mark.parametrize("level", range(1, 11))
 def test_clear_wrong_word_and_confirmed_omission_keep_the_gate(level):
     for observed, flag in ((["قل", "عظيم", "هو"], "incorrect"),
                            (["قل", "هو"], "skipped")):
@@ -104,24 +106,23 @@ def test_clear_wrong_word_and_confirmed_omission_keep_the_gate(level):
 
 
 def test_borderline_exact_shared_with_the_next_ayah_cannot_open_that_ayah():
-    guided = GuidedRecitation({1: "قُلْ اللَّهُ", 2: "اللَّهُ الصَّمَدُ"},
-                              difficulty=RecitationDifficulty.BEGINNER)
+    guided = GuidedRecitation({1: "قُلْ اللَّهُ", 2: "اللَّهُ الصَّمَدُ"}, difficulty=3)
     guided.accept([word("قل", 0), word("الله", 1, "borderline"), word("الصمد", 2)], final=True)
     assert guided.active_ayah == 1
     assert guided.states == {0: "matched"}
     assert not guided.mistakes
 
 
-def test_beginner_does_not_use_one_anchor_if_the_same_pair_occurs_in_another_ayah():
+def test_gentle_does_not_use_one_anchor_if_the_same_pair_occurs_in_another_ayah():
     guided = GuidedRecitation({1: "الرَّحْمَٰنِ الرَّحِيمِ", 2: "الرَّحْمَٰنِ الرَّحِيمِ"},
-                              difficulty=RecitationDifficulty.BEGINNER)
+                              difficulty=3)
     guided.accept([word("الرحمن", 0, "borderline"), word("الرحيم", 1)], final=True)
     assert guided.active_ayah == 1
     assert guided.states == {}
 
 
-def test_intermediate_waits_for_the_second_following_word_across_feedback_frames():
-    guided = GuidedRecitation({1: OPENING}, difficulty=RecitationDifficulty.INTERMEDIATE)
+def test_level_6_waits_for_the_second_following_word_across_feedback_frames():
+    guided = GuidedRecitation({1: OPENING}, difficulty=6)
     guided.accept([word("اهدنا", 0, "borderline")])
     assert guided.snapshot()["repeat_word"] is None
     guided.accept([word("الصراط", 1)])
@@ -131,11 +132,27 @@ def test_intermediate_waits_for_the_second_following_word_across_feedback_frames
     assert guided.completed
 
 
-def test_beginner_cannot_accept_a_widened_candidate_that_is_a_known_word():
-    guided = GuidedRecitation({1: INTERIOR}, difficulty=RecitationDifficulty.BEGINNER,
+def test_gentle_cannot_accept_a_widened_candidate_that_is_a_known_word():
+    guided = GuidedRecitation({1: INTERIOR}, difficulty=1,
                               vocabulary={"المغضوووب"})
     guided.accept([word("غير", 0), word("المغضوووب", 1), word("عليهم", 2)], final=True)
     assert guided.states == {0: "matched"}
+
+
+def test_low_levels_forgive_extended_sounds_pauses_and_low_probability():
+    # Low probability (0.35), longer pause (2.5s), and extended sound pair ض/د.
+    tokens = [
+        SpokenWord("غير", 0.0, 0.4, reliable=True),
+        SpokenWord("المغدوب", 2.9, 3.3, reliable=False, borderline=True, probability=0.35),
+        SpokenWord("عليهم", 5.8, 6.2, reliable=True),
+    ]
+    gentle = GuidedRecitation({1: INTERIOR}, difficulty=2)
+    gentle.accept(tokens, final=True)
+    assert gentle.completed
+
+    strict = GuidedRecitation({1: INTERIOR}, difficulty=8)
+    strict.accept(tokens, final=True)
+    assert not strict.completed
 
 
 if __name__ == "__main__":

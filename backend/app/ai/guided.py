@@ -3,7 +3,13 @@ from dataclasses import dataclass, replace
 
 from .harakat import compare_word_harakat
 from .live import LiveRecitation, _OPENING, _extra_repeated_letters, _joined_negation, _word_key
-from .recitation_difficulty import RecitationDifficulty, RecognitionVariant, recognition_variant
+from .recitation_difficulty import (
+    DEFAULT_DIFFICULTY,
+    RecognitionVariant,
+    difficulty_profile,
+    normalize_difficulty,
+    recognition_variant,
+)
 from ..services.transcriber import SpokenWord
 
 
@@ -18,7 +24,7 @@ class _Variation:
 
 class GuidedRecitation(LiveRecitation):
     def __init__(self, window: dict[int, str], *,
-                 difficulty: RecitationDifficulty = RecitationDifficulty.EXPERT,
+                 difficulty: int = DEFAULT_DIFFICULTY,
                  vocabulary: set[str] | None = None):
         super().__init__(window)
         self.active_ayah = self.words[0].ayah
@@ -31,7 +37,8 @@ class GuidedRecitation(LiveRecitation):
         self.word_positions: dict[str, list[int]] = {}
         for i, word in enumerate(self.words):
             self.word_positions.setdefault(word.normalized, []).append(i)
-        self.difficulty = difficulty
+        self.difficulty = normalize_difficulty(difficulty)
+        self.profile = difficulty_profile(self.difficulty)
         self.vocabulary = (self.word_positions.keys() if vocabulary is None
                            else vocabulary.union(self.word_positions))
         self.repeat_index: int | None = None
@@ -103,14 +110,16 @@ class GuidedRecitation(LiveRecitation):
         heard = self.pending[0]
         variant = self._variant(expected, key) if len(self.pending) == 1 else None
         weak_exact = (len(self.pending) == 1 and key == expected and heard.borderline)
-        split = (self.difficulty != RecitationDifficulty.EXPERT and key == expected
+        split = (self.profile.allow_soft_match and key == expected
                  and self._split_evidence(self.pending))
-        retry_again = self.difficulty != RecitationDifficulty.EXPERT and bool(variant or weak_exact or split)
+        retry_again = self.profile.allow_soft_match and bool(
+            (variant and self.profile.allow_variation_retry) or weak_exact or split
+        )
         matched_retry = False
         if (retry_again and self.mistakes[index]["reason"] != "harakat"
                 and self._retry_supported(heard, expected, variant, weak_exact, split)):
             observation = (index, key)
-            matched_retry = self._beginner or self._target_variation == observation
+            matched_retry = self.profile.immediate_retry or self._target_variation == observation
             self._target_variation = None if matched_retry else observation
         else:
             self._target_variation = None
@@ -130,14 +139,14 @@ class GuidedRecitation(LiveRecitation):
 
     def _retry_supported(self, heard, expected, variant, weak_exact, split) -> bool:
         if weak_exact:
-            return self._supported_borderline(heard)
+            return self.profile.allow_borderline_exact and self._supported_borderline(heard)
         if split:
-            return self._beginner or sum(not w.reliable for w in self.pending) == 1
-        if not self._supported(heard) or not heard.reliable or len(expected) < 4:
+            return self.profile.split_both_weak or sum(not w.reliable for w in self.pending) == 1
+        if (not self.profile.allow_variation_retry or not self._supported(heard)
+                or not (heard.reliable or (self.profile.allow_borderline_single_anchor and self._supported_borderline(heard)))
+                or len(expected) < self.profile.min_sound_length):
             return False
-        if variant in (RecognitionVariant.VOWEL, RecognitionVariant.VOWEL_ECHO, RecognitionVariant.SOUND):
-            return True
-        return self._beginner and variant in (RecognitionVariant.ECHO, RecognitionVariant.DOUBLE_VOWEL_ECHO)
+        return variant is not None and self._allows_variation(variant)
 
     def accept(self, texts: list[str | SpokenWord], *, final: bool = False):
         if self.segment_done:
@@ -178,7 +187,7 @@ class GuidedRecitation(LiveRecitation):
                 size = 1
                 heard = replace(heard, text=expected, pronunciation_evidence=False)
             if size is not None:
-                if (size == 1 and self.difficulty != RecitationDifficulty.EXPERT
+                if (size == 1 and self.profile.allow_soft_match
                         and self._shared_next_opening()):
                     if len(self.pending) == 1 and not final:
                         break
@@ -192,7 +201,7 @@ class GuidedRecitation(LiveRecitation):
                 del self.pending[:size]
                 self._record_match(heard, anchor)
                 continue
-            borderline_expected = (self.difficulty != RecitationDifficulty.EXPERT
+            borderline_expected = (self.profile.allow_borderline_exact
                                    and key == expected and heard.borderline)
             if not borderline_expected and any(w.normalized == key for w in self.words[self.ayah_start:self.cursor]):
                 if heard.reliable and self.words[self.cursor - 1].normalized == key:
@@ -203,7 +212,7 @@ class GuidedRecitation(LiveRecitation):
             if following and _word_key(following.text) == expected:
                 self.pending.pop(0)
                 continue
-            if self.difficulty != RecitationDifficulty.EXPERT:
+            if self.profile.allow_soft_match:
                 soft = self._soft_match(heard, key, expected, final)
                 if soft is not None:
                     consumed, targets = soft
@@ -249,18 +258,19 @@ class GuidedRecitation(LiveRecitation):
         self.cursor += 1
         self._advance_ayah()
 
-    @property
-    def _beginner(self) -> bool:
-        return self.difficulty == RecitationDifficulty.BEGINNER
-
     def _request_repeat(self):
-        if self.difficulty != RecitationDifficulty.EXPERT:
+        if self.profile.allow_soft_match:
             self.repeat_index = self.cursor
 
     def _variant(self, expected: str, key: str) -> RecognitionVariant | None:
-        if self.difficulty == RecitationDifficulty.EXPERT or key in self.vocabulary:
+        if not self.profile.allow_soft_match or key in self.vocabulary:
             return None
-        return recognition_variant(expected, key)
+        return recognition_variant(
+            expected,
+            key,
+            extended_sounds=self.profile.allow_extended_sounds,
+            fuzzy_ratio=self.profile.fuzzy_ratio,
+        )
 
     def _soft_match(self, heard, key, expected, final) -> tuple[int, int] | None:
         # Return (raw tokens consumed, reference words verified). A zero count
@@ -277,7 +287,7 @@ class GuidedRecitation(LiveRecitation):
             next_word = self.words[self.cursor + 1].normalized
             if key == expected + next_word and key not in self.vocabulary:
                 return self._consider_join(heard, final)
-        if self._beginner and self._is_short_vowel_split(expected):
+        if self.profile.allow_short_vowel_split and self._is_short_vowel_split(expected):
             right_edge = self.pending[1]
             combined = replace(heard, end=right_edge.end)
             before, after = self._neighbors(combined, size=2)
@@ -296,7 +306,7 @@ class GuidedRecitation(LiveRecitation):
             return 1, 1
         if (self._supported(heard) and self._allows_variation(variant)
                 and self._awaiting_anchor(heard, final,
-                                          handoff=self._beginner or variant == RecognitionVariant.SOUND)):
+                                          handoff=self.profile.allow_handoff or variant == RecognitionVariant.SOUND)):
             return 0, 0
         return self._repeat_candidate(final)
 
@@ -331,9 +341,9 @@ class GuidedRecitation(LiveRecitation):
         if crossing:
             # Both sides of the join must be tied to real, distinct speech.
             # A complete earlier ayah cannot be reconstructed from future audio.
-            enough = before and after and (self._beginner or before + after >= 3)
+            enough = before and after and (self.profile.single_anchor_join or before + after >= 3)
         else:
-            enough = before + after >= (1 if self._beginner else 2)
+            enough = before + after >= (1 if self.profile.single_anchor_join else 2)
             if enough and before + after == 1:
                 enough = self._unique_span(self.cursor - before, 3)
         if enough:
@@ -354,14 +364,14 @@ class GuidedRecitation(LiveRecitation):
             return self._repeat_candidate(final)
         right_edge = pieces[-1]
         combined = replace(heard, end=right_edge.end)
-        before, after = self._neighbors(combined, size=2, handoff=self._beginner)
+        before, after = self._neighbors(combined, size=2, handoff=self.profile.allow_handoff)
         weak_pieces = sum(not word.reliable for word in pieces)
-        enough = (before + after >= 2 and (self._beginner or weak_pieces == 1))
-        if self._beginner and weak_pieces == 1 and before + after == 1:
+        enough = (before + after >= 2 and (self.profile.split_both_weak or weak_pieces == 1))
+        if self.profile.single_anchor_split and weak_pieces == 1 and before + after == 1:
             enough = self._unique_span(self.cursor - before, 2)
         if enough:
             return 2, 1
-        if self._awaiting_anchor(combined, final, size=2, handoff=self._beginner):
+        if self._awaiting_anchor(combined, final, size=2, handoff=self.profile.allow_handoff):
             return 0, 0
         return self._repeat_candidate(final)
 
@@ -374,21 +384,22 @@ class GuidedRecitation(LiveRecitation):
         left, right = pieces
         return self._adjacent(left, right) and right.start - left.end <= 0.18
 
-    @staticmethod
-    def _supported(heard: SpokenWord, *, minimum: float = 0.08) -> bool:
-        return heard.stable and not heard.pronunciation_evidence and heard.end - heard.start >= minimum
+    def _supported(self, heard: SpokenWord, *, minimum: float | None = None) -> bool:
+        floor = self.profile.min_word_duration if minimum is None else minimum
+        return heard.stable and not heard.pronunciation_evidence and heard.end - heard.start >= floor
 
     def _supported_borderline(self, heard: SpokenWord) -> bool:
-        return heard.borderline and self._supported(heard)
+        return (heard.borderline
+                and (heard.probability is None or heard.probability >= self.profile.min_borderline_prob)
+                and self._supported(heard))
 
     def _anchor(self, heard: SpokenWord | None, index: int, end: int) -> bool:
         return (heard is not None and self.ayah_start <= index < end
                 and heard.reliable and heard.stable
                 and _word_key(heard.text) == self.words[index].normalized)
 
-    @staticmethod
-    def _adjacent(left: SpokenWord, right: SpokenWord) -> bool:
-        return left.end < right.end and -0.12 <= right.start - left.end <= 1.2
+    def _adjacent(self, left: SpokenWord, right: SpokenWord) -> bool:
+        return left.end < right.end and -0.12 <= right.start - left.end <= self.profile.max_adjacent_gap
 
     def _anchor_extent(self, targets: int, handoff: bool) -> int:
         end = self.ayah_end
@@ -431,7 +442,7 @@ class GuidedRecitation(LiveRecitation):
                        for pos in self.word_positions[keys[0]])
 
     def _recognize_borderline_exact(self, heard: SpokenWord) -> bool:
-        if not self._supported_borderline(heard):
+        if not self.profile.allow_borderline_exact or not self._supported_borderline(heard):
             return False
         # A shared word opening the next ayah cannot establish that the old
         # ayah's last word was read.
@@ -441,44 +452,61 @@ class GuidedRecitation(LiveRecitation):
         before, after = self._neighbors(heard)
         if before + after >= 2:
             return True
-        if self._beginner and before + after == 1 and self._unique_span(self.cursor - before, 2):
+        if self.profile.single_anchor_unique_exact and before + after == 1 and self._unique_span(self.cursor - before, 2):
             return True
         if self.cursor + 1 != self.ayah_end:
             return False
         before, after = self._neighbors(heard, handoff=True)
         # Without a verified prefix, even two anchors are usable only for a
-        # unique one-word ayah in Beginner. Future audio by itself earns no credit.
-        if self._beginner and after == 2 and len(self.word_positions[self.words[self.cursor].normalized]) == 1:
+        # unique one-word ayah at gentle levels. Future audio by itself earns no credit.
+        if (self.profile.allow_isolated_unique_ayah_exact and after == 2
+                and len(self.word_positions[self.words[self.cursor].normalized]) == 1):
             return True
-        return bool(before and after and (self._beginner or after == 2))
+        return bool(before and after and (self.profile.single_anchor_unique_exact or after == 2))
 
     def _allows_variation(self, variant: RecognitionVariant) -> bool:
-        if self._beginner:
-            return variant != RecognitionVariant.OTHER_ECHO
-        return variant in (RecognitionVariant.VOWEL, RecognitionVariant.VOWEL_ECHO, RecognitionVariant.SOUND)
+        if not self.profile.allow_variation_retry:
+            return False
+        if variant in (RecognitionVariant.VOWEL, RecognitionVariant.VOWEL_ECHO, RecognitionVariant.SOUND):
+            return True
+        if variant in (RecognitionVariant.ECHO, RecognitionVariant.DOUBLE_VOWEL_ECHO):
+            return self.profile.allow_echo
+        if variant == RecognitionVariant.EDGE_OR_SHORT_ECHO:
+            return self.profile.allow_edge_echo
+        if variant == RecognitionVariant.OTHER_ECHO:
+            return self.profile.allow_other_echo
+        if variant == RecognitionVariant.FUZZY:
+            return self.profile.fuzzy_ratio is not None
+        return False
 
     def _recognize_variation(self, heard: SpokenWord, key: str, variant: RecognitionVariant,
                              final: bool) -> bool:
         if not (self._supported(heard) and self._allows_variation(variant)):
             return False
-        before, after = self._neighbors(heard, handoff=self._beginner)
+        before, after = self._neighbors(heard, handoff=self.profile.allow_handoff)
         both_sides = bool(before and after)
         if not heard.reliable:
-            # Beginner can use a stable near match below the strict confidence
-            # gate only when exact speech surrounds it in the same ayah.
-            if not (self._beginner and heard.borderline and variant in (
-                RecognitionVariant.SOUND, RecognitionVariant.VOWEL, RecognitionVariant.VOWEL_ECHO
-            )):
+            allowed_borderline = (
+                RecognitionVariant.SOUND, RecognitionVariant.VOWEL, RecognitionVariant.VOWEL_ECHO,
+            ) + ((RecognitionVariant.ECHO, RecognitionVariant.EDGE_OR_SHORT_ECHO, RecognitionVariant.FUZZY)
+                 if self.profile.allow_borderline_single_anchor else ())
+            if not (self.profile.allow_borderline_variant and self._supported_borderline(heard)
+                    and variant in allowed_borderline):
                 return False
             left, right = self._neighbors(heard)
-            return bool(left and right)
-        if self._beginner and variant != RecognitionVariant.DOUBLE_VOWEL_ECHO and (
-            before + after >= 2 or (
-                before + after == 1 and self._unique_span(self.cursor - before, 2))
-        ):
+            if left and right:
+                return True
+            return bool(self.profile.allow_borderline_single_anchor and before + after >= 1
+                        and self._unique_span(self.cursor - before, 2))
+        if (self.profile.allow_echo
+                and (variant != RecognitionVariant.DOUBLE_VOWEL_ECHO or self.profile.allow_borderline_single_anchor)
+                and (before + after >= 2 or (
+                    self.profile.single_anchor_join and before + after == 1
+                    and self._unique_span(self.cursor - before, 2)
+                ))):
             return True
-        if variant == RecognitionVariant.SOUND and not self._beginner:
-            if len(self.words[self.cursor].normalized) < 4:
+        if variant == RecognitionVariant.SOUND and not self.profile.allow_echo:
+            if len(self.words[self.cursor].normalized) < self.profile.min_sound_length:
                 return False
             if both_sides:
                 return True

@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from ..ai.guided import GuidedRecitation
 from ..ai.live import LiveRecitation, StableWords
-from ..ai.recitation_difficulty import RecitationDifficulty
+from ..ai.recitation_difficulty import DEFAULT_DIFFICULTY, MAX_DIFFICULTY, MIN_DIFFICULTY
 from ..ai.reference import load_reference
 from ..db import get_db
 from ..models import MistakeRecord, RecitationSession
@@ -32,7 +32,7 @@ class StartRecitation(BaseModel):
     surah: int = Field(ge=1, le=114, strict=True)
     from_ayah: int = Field(ge=1, le=286, strict=True)
     guided: bool = False
-    difficulty: RecitationDifficulty = RecitationDifficulty.EXPERT
+    difficulty: int = Field(default=DEFAULT_DIFFICULTY, ge=MIN_DIFFICULTY, le=MAX_DIFFICULTY, strict=True)
 
 
 class AudioBuffer:
@@ -284,7 +284,7 @@ async def recite_live(socket: WebSocket, db: Session = Depends(get_db),
             raise ValueError("This backend does not support live speech recognition")
         window = {a: row["text"] for a, row in reference.items() if a >= start.from_ayah}
         if start.guided:
-            vocabulary = None if start.difficulty == RecitationDifficulty.EXPERT else {
+            vocabulary = None if start.difficulty == MAX_DIFFICULTY else {
                 word for verses in corpus.values() for row in verses.values() for word in row["words"]
             }
             tracker = GuidedRecitation(window, difficulty=start.difficulty, vocabulary=vocabulary)

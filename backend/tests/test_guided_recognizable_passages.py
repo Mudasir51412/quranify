@@ -13,7 +13,6 @@ import pytest
 
 from app.ai.guided import GuidedRecitation
 from app.ai.live import _word_key
-from app.ai.recitation_difficulty import RecitationDifficulty
 from app.ai.reference import load_reference
 from app.services.transcriber import SpokenWord
 
@@ -109,20 +108,20 @@ def passes(probe, level):
 
 
 def comparison():
-    return {level.value: [p.name for p in PROBES if not passes(p, level)]
-            for level in RecitationDifficulty}
+    return {level: [p.name for p in PROBES if not passes(p, level)]
+            for level in range(1, 11)}
 
 
 def test_wider_policy_on_frozen_recognizer_probes():
     stops = comparison()
-    assert {level: len(cases) for level, cases in stops.items()} == {
-        "beginner": 2, "intermediate": 15, "expert": 33,
-    }
-    assert set(stops["beginner"]) <= set(stops["intermediate"]) <= set(stops["expert"])
-    assert stops["expert"] == [probe.name for probe in PROBES[:-1]]
+    for level in range(1, 10):
+        assert set(stops[level]) <= set(stops[level + 1])
+    assert len(stops[1]) <= 2
+    assert len(stops[1]) <= len(stops[5]) < len(stops[10])
+    assert stops[10] == [probe.name for probe in PROBES[:-1]]
 
 
-@pytest.mark.parametrize("level", list(RecitationDifficulty))
+@pytest.mark.parametrize("level", range(1, 11))
 @pytest.mark.parametrize(("changed", "verdict"), [("عبد", "incorrect"), (None, "skipped")])
 def test_lexical_near_miss_and_confirmed_skip_still_gate(level, changed, verdict):
     surah = load_reference()[109]
@@ -140,7 +139,7 @@ def test_lexical_near_miss_and_confirmed_skip_still_gate(level, changed, verdict
     assert all(index < 5 for index in guided.states)
 
 
-@pytest.mark.parametrize("level", list(RecitationDifficulty))
+@pytest.mark.parametrize("level", range(1, 11))
 def test_out_of_order_speech_and_unanchored_cross_ayah_join_earn_no_credit(level):
     surah = load_reference()[103]
     window = {a: surah[a]["text"] for a in (1, 2)}
@@ -151,7 +150,7 @@ def test_out_of_order_speech_and_unanchored_cross_ayah_join_earn_no_credit(level
         assert not guided.states
 
 
-@pytest.mark.parametrize("level", list(RecitationDifficulty))
+@pytest.mark.parametrize("level", range(1, 11))
 def test_silence_and_noncorroborated_speech_do_not_score(level):
     window = {1: load_reference()[112][1]["text"]}
     for changes in ({"borderline": False}, {"stable": False}, {"pronunciation_evidence": True}):
@@ -162,12 +161,12 @@ def test_silence_and_noncorroborated_speech_do_not_score(level):
         tokens[1] = replace(tokens[1], **changes)
         guided.accept(tokens, final=True)
         assert guided.states.get(1) != "matched"
-        if level != RecitationDifficulty.EXPERT:
+        if level < 10:
             assert guided.states == {0: "matched"}
             assert not guided.mistakes
 
 
-def test_beginner_joins_only_an_attached_consonant_in_the_captured_ikhlas_case():
+def test_gentle_joins_only_an_attached_consonant_in_the_captured_ikhlas_case():
     ref = load_reference()[112]
     window = {a: ref[a]["text"] for a in (3, 4)}
     # Replayed committed tokens from the real normal-speed GPU smoke. The
@@ -176,16 +175,16 @@ def test_beginner_joins_only_an_attached_consonant_in_the_captured_ikhlas_case()
               SpokenWord("ولا", 6.64, 7.26), SpokenWord("م", 7.26, 7.32, reliable=False, borderline=True),
               SpokenWord("يولد", 7.32, 8.08), SpokenWord("ولم", 8.66, 9.34),
               SpokenWord("يكن", 9.34, 10.06)]
-    for level in RecitationDifficulty:
+    for level in range(1, 11):
         guided = GuidedRecitation(window, difficulty=level, vocabulary=vocabulary())
         for token in speech:
             guided.accept([token])
         guided.accept([], final=True)
-        assert (guided.active_ayah == 4) is (level == RecitationDifficulty.BEGINNER)
+        assert (guided.active_ayah == 4) is (level <= 4)
 
     for fragment in ([], [replace(speech[3], stable=False)],
                      [replace(speech[3], start=7.65, end=7.72)]):
-        guided = GuidedRecitation(window, difficulty=RecitationDifficulty.BEGINNER, vocabulary=vocabulary())
+        guided = GuidedRecitation(window, difficulty=3, vocabulary=vocabulary())
         guided.accept(speech[:3] + fragment + speech[4:], final=True)
         assert guided.active_ayah == 3
         assert guided.states.get(2) != "matched"
@@ -193,14 +192,14 @@ def test_beginner_joins_only_an_attached_consonant_in_the_captured_ikhlas_case()
             assert guided.mistakes[2]["type"] == "incorrect"
 
 
-def test_beginner_can_use_a_borderline_near_match_when_exact_speech_surrounds_it():
+def test_gentle_can_use_a_borderline_near_match_when_exact_speech_surrounds_it():
     window = {1: load_reference()[113][1]["text"]}
     tokens = observed(["قل", "اعوز", "برب", "الفلق"], (1,))
-    for level in RecitationDifficulty:
+    for level in range(1, 11):
         guided = GuidedRecitation(window, difficulty=level, vocabulary=vocabulary())
         guided.accept(tokens, final=True)
-        assert guided.completed is (level == RecitationDifficulty.BEGINNER)
-    guided = GuidedRecitation(window, difficulty=RecitationDifficulty.BEGINNER, vocabulary=vocabulary())
+        assert guided.completed is (level <= 5)
+    guided = GuidedRecitation(window, difficulty=4, vocabulary=vocabulary())
     guided.accept(tokens[1:], final=True)
     assert guided.states.get(1) != "matched"
 
@@ -208,13 +207,13 @@ def test_beginner_can_use_a_borderline_near_match_when_exact_speech_surrounds_it
 def test_lower_modes_can_credit_a_borderline_word_repeated_at_a_distinct_position():
     window = {7: load_reference()[1][7]["text"]}
     words = window[7].split()
-    for level in (RecitationDifficulty.BEGINNER, RecitationDifficulty.INTERMEDIATE):
+    for level in (2, 5, 8):
         guided = GuidedRecitation(window, difficulty=level, vocabulary=vocabulary())
         guided.accept(observed(words, (6,)), final=True)
         assert guided.completed
 
 
-@pytest.mark.parametrize("level", [RecitationDifficulty.BEGINNER, RecitationDifficulty.INTERMEDIATE])
+@pytest.mark.parametrize("level", [2, 5, 8])
 def test_confirmed_skip_still_blocks_on_a_fresh_read_after_ambiguous_speech(level):
     window = {1: load_reference()[112][1]["text"]}
     guided = GuidedRecitation(window, difficulty=level, vocabulary=vocabulary())
@@ -228,9 +227,9 @@ def test_confirmed_skip_still_blocks_on_a_fresh_read_after_ambiguous_speech(leve
     assert guided.blocked
 
 
-def test_intermediate_requires_independent_supported_near_retries():
+def test_level_6_requires_independent_supported_near_retries():
     window = {1: load_reference()[113][1]["text"]}
-    guided = GuidedRecitation(window, difficulty=RecitationDifficulty.INTERMEDIATE, vocabulary=vocabulary())
+    guided = GuidedRecitation(window, difficulty=6, vocabulary=vocabulary())
     guided.accept(observed(["قل", "برب", "الفلق"]), final=True)
     for text, outcome in (("اعوز", "repeat"), ("كتاب", "incorrect"),
                           ("اعوز", "repeat"), ("اعوز", "correct")):

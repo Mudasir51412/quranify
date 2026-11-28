@@ -7,11 +7,12 @@ import 'package:quranify/state/app_state.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
-  testWidgets('Profile Settings offers and persists recitation difficulty',
+  testWidgets('Profile Settings offers and persists recitation level 1..10',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
     final state = AppState();
     await state.load();
+    expect(state.recitationDifficulty, 5);
     state.setUser(const UserProfile(
       id: 1,
       email: 'reciter@example.test',
@@ -23,33 +24,43 @@ void main() {
       value: state,
       child: const MaterialApp(home: ProfileScreen()),
     ));
-    final preference = find.byKey(const Key('recitation-difficulty'));
-    await tester.ensureVisible(preference);
+    final slider = find.byKey(const Key('recitation-difficulty'));
+    await tester.ensureVisible(slider);
     expect(find.text('Settings'), findsOneWidget);
-    expect(
-        tester.widget<DropdownButton<RecitationDifficulty>>(preference).value,
-        RecitationDifficulty.expert);
-    await tester.tap(preference);
+    expect(find.text('Level 5 · Balanced'), findsOneWidget);
+    expect(tester.widget<Slider>(slider).value, 5.0);
+
+    final inc = find.byKey(const Key('recitation-difficulty-increase'));
+    await tester.ensureVisible(inc);
+    await tester.tap(inc);
     await tester.pumpAndSettle();
-    expect(find.text('Beginner'), findsOneWidget);
-    expect(find.text('Intermediate'), findsOneWidget);
-    await tester.tap(find.text('Intermediate'));
-    await tester.pumpAndSettle();
-    expect(state.recitationDifficulty, RecitationDifficulty.intermediate);
+    expect(state.recitationDifficulty, 6);
+    expect(find.text('Level 6 · Balanced'), findsOneWidget);
     expect(state.user!.mode, 'normal');
     expect(
         (await SharedPreferences.getInstance())
-            .getString('recitation_difficulty'),
-        'intermediate');
+            .getInt('recitation_difficulty'),
+        6);
+
     final reloaded = AppState();
     await reloaded.load();
-    expect(reloaded.recitationDifficulty, RecitationDifficulty.intermediate);
+    expect(reloaded.recitationDifficulty, 6);
   });
 
-  test('invalid saved recitation difficulty falls back to Expert', () async {
+  test('invalid saved recitation difficulty falls back to Level 5', () async {
     SharedPreferences.setMockInitialValues({'recitation_difficulty': 123});
     final state = AppState();
     await state.load();
-    expect(state.recitationDifficulty, RecitationDifficulty.expert);
+    expect(state.recitationDifficulty, 5);
+  });
+
+  test('legacy named difficulties migrate to numeric levels', () async {
+    for (final entry in {'beginner': 3, 'intermediate': 6, 'expert': 10}.entries) {
+      SharedPreferences.setMockInitialValues(
+          {'recitation_difficulty': entry.key});
+      final state = AppState();
+      await state.load();
+      expect(state.recitationDifficulty, entry.value);
+    }
   });
 }

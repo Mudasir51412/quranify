@@ -6,7 +6,6 @@ import 'screens/dashboard_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/profile_screen.dart';
 import 'screens/quran_screens.dart';
-import 'screens/recite_screens.dart';
 import 'state/app_state.dart';
 
 void main() {
@@ -40,8 +39,8 @@ class QuranifyApp extends StatelessWidget {
   }
 }
 
-/// Bottom navigation: Home · Quran · Recite (center) · Progress · Profile
-/// (mirrors the report's app structure, Chapter 4 screenshots).
+/// Bottom navigation: Home · Quran · Progress · Profile
+/// (Recite is launched from the Quran Surah reader).
 class MainShell extends StatefulWidget {
   const MainShell({super.key});
 
@@ -55,9 +54,8 @@ class _MainShellState extends State<MainShell> {
   @override
   Widget build(BuildContext context) {
     final pages = <Widget>[
-      HomeScreen(onOpenSurah: (s) => openSurah(context, s)),
+      HomeScreen(onOpenSurah: (s, {ayah}) => openSurah(context, s, ayah: ayah)),
       const QuranListScreen(),
-      ReciteScreen(active: _index == 2),
       const DashboardScreen(),
       const ProfileScreen(),
     ];
@@ -75,10 +73,6 @@ class _MainShellState extends State<MainShell> {
               icon: Icon(Icons.menu_book_outlined),
               selectedIcon: Icon(Icons.menu_book),
               label: 'Quran'),
-          NavigationDestination(
-              icon: Icon(Icons.mic_none),
-              selectedIcon: Icon(Icons.mic),
-              label: 'Recite'),
           NavigationDestination(
               icon: Icon(Icons.bar_chart_outlined),
               selectedIcon: Icon(Icons.bar_chart),

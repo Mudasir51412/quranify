@@ -16,8 +16,8 @@ class AppState extends ChangeNotifier {
       : api = api ?? ApiClient(baseUrl: AppConfig.defaultApiUrl);
   UserProfile? user;
   bool loading = true;
-  RecitationDifficulty _recitationDifficulty = RecitationDifficulty.expert;
-  RecitationDifficulty get recitationDifficulty => _recitationDifficulty;
+  int _recitationDifficulty = RecitationDifficulty.defaultLevel;
+  int get recitationDifficulty => _recitationDifficulty;
 
   bool get isLoggedIn => api.token != null && user != null;
 
@@ -95,12 +95,13 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> setRecitationDifficulty(RecitationDifficulty difficulty) async {
+  Future<void> setRecitationDifficulty(int level) async {
+    final normalized = RecitationDifficulty.clamp(level);
     final prefs = await SharedPreferences.getInstance();
-    if (!await prefs.setString(_difficultyKey, difficulty.name)) {
+    if (!await prefs.setInt(_difficultyKey, normalized)) {
       throw StateError('Could not save recitation difficulty.');
     }
-    _recitationDifficulty = difficulty;
+    _recitationDifficulty = normalized;
     notifyListeners();
   }
 

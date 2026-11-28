@@ -341,18 +341,32 @@ void main() {
       await harness.render(tester, fromAyah: 13);
       expect(page(), 'Page 4');
       if (hifz) {
-        await tester.tap(find.text('Hifz'));
+        harness.state.setUser(const UserProfile(
+          id: 1,
+          email: 'test@example.test',
+          name: '',
+          mode: 'hafiz',
+          notificationsEnabled: true,
+        ));
         await tester.pumpAndSettle();
       }
       await tester.tap(find.byTooltip('Next printed page'));
       await tester.pumpAndSettle();
       expect(page(), 'Page 5');
       final before = tester.getRect(hifz ? hidden : printed);
-      await tester.tap(find.byTooltip('Enlarge printed page'));
+      final viewerCenter = tester.getCenter(find.byType(InteractiveViewer));
+      final p1 = await tester.startGesture(viewerCenter + const Offset(-20, 0));
+      final p2 = await tester.startGesture(viewerCenter + const Offset(20, 0));
+      await tester.pump();
+      await p1.moveBy(const Offset(-60, 0));
+      await p2.moveBy(const Offset(60, 0));
       await tester.pumpAndSettle();
       expect(tester.getSize(hifz ? hidden : printed).width,
           greaterThan(before.width));
-      await tester.tap(find.byTooltip('Fit page width'));
+      await p1.moveBy(const Offset(60, 0));
+      await p2.moveBy(const Offset(-60, 0));
+      await p1.up();
+      await p2.up();
       await tester.pumpAndSettle();
       await harness.start(tester);
       expect(page(), 'Page 4');
@@ -420,7 +434,7 @@ void main() {
         'surah': 112,
         'from_ayah': 2,
         'guided': true,
-        'difficulty': 'expert',
+        'difficulty': 5,
       });
       expect(h.mic.config!.encoder, AudioEncoder.pcm16bits);
       expect(h.mic.config!.sampleRate, 16000);
@@ -508,9 +522,14 @@ void main() {
     'Hifz reveals heard and flagged words, then finishes automatically',
     (tester) async {
       final h = Harness();
+      h.state.setUser(const UserProfile(
+        id: 1,
+        email: 'test@example.test',
+        name: '',
+        mode: 'hafiz',
+        notificationsEnabled: true,
+      ));
       await h.render(tester);
-      await tester.tap(find.text('Hifz'));
-      await tester.pumpAndSettle();
       expect(find.text('قُلْ'), findsNothing);
       expect(find.byKey(const Key('ayah-marker-1')), findsOneWidget);
       expect(find.byKey(const Key('ayah-marker-2')), findsOneWidget);
@@ -589,17 +608,21 @@ void main() {
         SharedPreferences.setMockInitialValues({});
         final h = Harness();
         await h.render(tester);
-        await h.state
-            .setRecitationDifficulty(RecitationDifficulty.intermediate);
+        await h.state.setRecitationDifficulty(6);
         if (hifz) {
-          await tester.tap(find.text('Hifz'));
+          h.state.setUser(const UserProfile(
+            id: 1,
+            email: 'test@example.test',
+            name: '',
+            mode: 'hafiz',
+            notificationsEnabled: true,
+          ));
           await tester.pumpAndSettle();
           expect(find.text('هُوَ'), findsNothing);
         }
         await h.start(tester);
-        expect(jsonDecode(h.socket.sent.first as String)['difficulty'],
-            'intermediate');
-        await h.state.setRecitationDifficulty(RecitationDifficulty.beginner);
+        expect(jsonDecode(h.socket.sent.first as String)['difficulty'], 6);
+        await h.state.setRecitationDifficulty(2);
         final pauseResume = find.byKey(const Key('live-pause-resume'));
         Map<String, dynamic> lastCommand() =>
             jsonDecode(h.socket.sent.last as String) as Map<String, dynamic>;

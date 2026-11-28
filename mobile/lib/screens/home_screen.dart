@@ -6,14 +6,33 @@ import '../widgets/common.dart';
 import 'quran_screens.dart';
 
 class HomeScreen extends StatelessWidget {
-  final void Function(int surah) onOpenSurah;
+  final void Function(int surah, {int? ayah}) onOpenSurah;
   const HomeScreen({super.key, required this.onOpenSurah});
 
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+
     return Scaffold(
-      appBar: AppBar(title: const Text('Quranify')),
+      appBar: AppBar(
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                color: scheme.primaryContainer,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(Icons.menu_book_rounded,
+                  size: 20, color: scheme.onPrimaryContainer),
+            ),
+            const SizedBox(width: 10),
+            const Text('Quranify'),
+          ],
+        ),
+      ),
       body: RefreshIndicator(
         onRefresh: () async {
           await state.refreshUser();
@@ -27,8 +46,9 @@ class HomeScreen extends StatelessWidget {
             if (snap.hasError) {
               return ListView(children: [
                 const SizedBox(height: 80),
-                Center(child: Text('Could not load home.\n${snap.error}',
-                    textAlign: TextAlign.center)),
+                Center(
+                    child: Text('Could not load home.\n${snap.error}',
+                        textAlign: TextAlign.center)),
               ]);
             }
             final data = snap.data!;
@@ -41,99 +61,346 @@ class HomeScreen extends StatelessWidget {
             final name = (state.user?.name.isNotEmpty ?? false)
                 ? state.user!.name
                 : 'Friend';
+            final progressRatio = game['next_level_at'] == null
+                ? 1.0
+                : ((game['points'] as num) / (game['next_level_at'] as num))
+                    .clamp(0.0, 1.0)
+                    .toDouble();
+
             return ListView(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
               children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text('Assalamu Alaikum, $name',
-                            style: Theme.of(context).textTheme.titleLarge),
-                      ),
-                      Chip(
-                        avatar: const Text('🔥'),
-                        label: Text('${streak['current_streak'] ?? 0} day streak'),
+                // Hero Greeting + Streak + Level Card
+                Container(
+                  padding: const EdgeInsets.all(18),
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      colors: [Color(0xFF1B5E20), Color(0xFF2E7D32)],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    ),
+                    borderRadius: BorderRadius.circular(20),
+                    boxShadow: [
+                      BoxShadow(
+                        color: const Color(0xFF1B5E20).withValues(alpha: 0.24),
+                        blurRadius: 14,
+                        offset: const Offset(0, 6),
                       ),
                     ],
                   ),
-                ),
-                SectionCard(
-                  title: 'Level ${game['level']} · ${game['points']} points',
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      LinearProgressIndicator(
-                        value: game['next_level_at'] == null
-                            ? 1
-                            : (game['points'] as num) /
-                                (game['next_level_at'] as num),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(game['next_level_at'] == null
-                          ? 'Highest level reached — MashaAllah!'
-                          : '${game['points_to_next_level']} points to the next level · '
-                              '${game['badges_earned']} badges earned'),
-                    ],
-                  ),
-                ),
-                if (cont != null)
-                  SectionCard(
-                    title: 'Continue Reading',
-                    child: InkWell(
-                      onTap: () => onOpenSurah(cont['surah'] as int),
-                      child: Column(
+                      Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('Surah ${cont['surah']}, Ayah ${cont['ayah']}'),
-                          Directionality(
-                            textDirection: TextDirection.rtl,
-                            child: Text(cont['text'] as String,
-                                style: arabicStyle(size: 22),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Assalamu Alaikum, $name',
+                                  style: textTheme.titleLarge?.copyWith(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  'May your recitation bring peace today',
+                                  style: textTheme.bodySmall?.copyWith(
+                                    color: Colors.white.withValues(alpha: 0.82),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.18),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Text(
+                              '🔥 ${streak['current_streak'] ?? 0} day streak',
+                              style: textTheme.labelMedium?.copyWith(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
                           ),
                         ],
                       ),
-                    ),
-                  ),
-                SectionCard(
-                  title: 'Ayah of the Day — ${dailyAyah['theme']}',
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Directionality(
-                        textDirection: TextDirection.rtl,
-                        child: Text(dailyAyah['text'] as String,
-                            style: arabicStyle(size: 22)),
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.2),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Text(
+                              'Level ${game['level']}',
+                              style: textTheme.labelMedium?.copyWith(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          const Spacer(),
+                          Text(
+                            '${game['points']} points',
+                            style: textTheme.titleSmall?.copyWith(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(height: 6),
-                      Text('Surah ${dailyAyah['surah']}, Ayah ${dailyAyah['ayah']}'),
+                      const SizedBox(height: 8),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: LinearProgressIndicator(
+                          minHeight: 7,
+                          value: progressRatio,
+                          backgroundColor: Colors.white.withValues(alpha: 0.24),
+                          valueColor: const AlwaysStoppedAnimation<Color>(
+                              Color(0xFFC8E6C9)),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        game['next_level_at'] == null
+                            ? 'Highest level reached — MashaAllah!'
+                            : '${game['points_to_next_level']} points to the next level · '
+                                '${game['badges_earned']} badges earned',
+                        style: textTheme.bodySmall?.copyWith(
+                          color: Colors.white.withValues(alpha: 0.9),
+                        ),
+                      ),
                     ],
                   ),
                 ),
-                SectionCard(
-                  title: 'Hadith of the Day',
+                const SizedBox(height: 14),
+
+                // Continue Reading Card
+                if (cont != null) ...[
+                  Material(
+                    color: scheme.primaryContainer.withValues(alpha: 0.42),
+                    borderRadius: BorderRadius.circular(16),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(16),
+                      onTap: () => onOpenSurah(
+                        cont['surah'] as int,
+                        ayah: cont['ayah'] as int?,
+                      ),
+                      child: Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(
+                            color: scheme.primary.withValues(alpha: 0.25),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(Icons.bookmark_rounded,
+                                    size: 18, color: scheme.primary),
+                                const SizedBox(width: 6),
+                                Text(
+                                  'Continue Reading',
+                                  style: textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                    color: scheme.onSurface,
+                                  ),
+                                ),
+                                const Spacer(),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 10, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: scheme.primary,
+                                    borderRadius: BorderRadius.circular(20),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        'Surah ${cont['surah']}, Ayah ${cont['ayah']}',
+                                        style: textTheme.labelSmall?.copyWith(
+                                          color: scheme.onPrimary,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Icon(Icons.arrow_forward_rounded,
+                                          size: 13, color: scheme.onPrimary),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            Directionality(
+                              textDirection: TextDirection.rtl,
+                              child: Text(
+                                cont['text'] as String,
+                                style: arabicStyle(
+                                    size: 22, color: scheme.onSurface),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+
+                // Ayah of the Day
+                _StyledCard(
                   child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Text(hadith['text'] as String),
-                      const SizedBox(height: 6),
-                      Text('— ${hadith['source']}',
-                          style: Theme.of(context).textTheme.bodySmall),
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: scheme.secondaryContainer,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Text(
+                              'Ayah of the Day',
+                              style: textTheme.labelMedium?.copyWith(
+                                color: scheme.onSecondaryContainer,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '${dailyAyah['theme']}',
+                              textAlign: TextAlign.end,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.labelMedium?.copyWith(
+                                color: scheme.primary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 12),
+                        decoration: BoxDecoration(
+                          color: scheme.surfaceContainerLow,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Directionality(
+                          textDirection: TextDirection.rtl,
+                          child: Text(
+                            dailyAyah['text'] as String,
+                            style:
+                                arabicStyle(size: 22, color: scheme.onSurface),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Icon(Icons.auto_stories_outlined,
+                              size: 15, color: scheme.onSurfaceVariant),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Surah ${dailyAyah['surah']}, Ayah ${dailyAyah['ayah']}',
+                            style: textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
                     ],
                   ),
                 ),
                 const SizedBox(height: 12),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Text(
-                    'Tip: open the Quran tab, pick an Ayah, and tap Recite to '
-                    'get instant feedback on your recitation.',
-                    style: Theme.of(context).textTheme.bodySmall,
+
+                // Hadith of the Day
+                _StyledCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.format_quote_rounded,
+                              size: 20, color: scheme.primary),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Hadith of the Day',
+                            style: textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        hadith['text'] as String,
+                        style: textTheme.bodyMedium?.copyWith(height: 1.5),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        '— ${hadith['source']}',
+                        style: textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontStyle: FontStyle.italic,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(height: 24),
+                const SizedBox(height: 12),
+
+                // Tip Callout
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerLow,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.tips_and_updates_outlined,
+                          size: 18, color: scheme.primary),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Tip: open the Quran tab, pick a Surah, and tap Recite to '
+                          'get instant feedback on your recitation.',
+                          style: textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            height: 1.4,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ],
             );
           },
@@ -143,9 +410,35 @@ class HomeScreen extends StatelessWidget {
   }
 }
 
+class _StyledCard extends StatelessWidget {
+  final Widget child;
+  const _StyledCard({required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.7)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 10,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: child,
+    );
+  }
+}
+
 /// Helper used by the shell to open a Surah detail directly.
-void openSurah(BuildContext context, int surah) {
+void openSurah(BuildContext context, int surah, {int? ayah}) {
   Navigator.of(context).push(MaterialPageRoute(
-    builder: (_) => SurahDetailScreen(surahNumber: surah),
+    builder: (_) => SurahDetailScreen(surahNumber: surah, initialAyah: ayah),
   ));
 }

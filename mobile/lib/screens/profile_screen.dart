@@ -49,18 +49,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
   }
 
-  Future<void> _setDifficulty(RecitationDifficulty? difficulty) async {
-    if (difficulty == null) return;
+  Future<void> _setDifficulty(int level) async {
+    final target = RecitationDifficulty.clamp(level);
     final state = context.read<AppState>();
-    if (state.recitationDifficulty == difficulty) return;
+    if (state.recitationDifficulty == target) return;
     setState(() => _savingDifficulty = true);
     try {
-      await state.setRecitationDifficulty(difficulty);
+      await state.setRecitationDifficulty(target);
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-              content: Text('Could not save recitation difficulty.')),
+              content: Text('Could not save recitation level.')),
         );
       }
     } finally {
@@ -117,26 +117,87 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ],
                 ),
                 const SizedBox(height: 12),
-                InputDecorator(
-                  decoration: const InputDecoration(
-                    labelText: 'Recitation difficulty',
-                    helperText: 'Applies to new Normal and Hifz sessions.',
-                  ),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<RecitationDifficulty>(
-                      key: const Key('recitation-difficulty'),
-                      isExpanded: true,
-                      value: state.recitationDifficulty,
-                      items: [
-                        for (final difficulty in RecitationDifficulty.values)
-                          DropdownMenuItem(
-                            value: difficulty,
-                            child: Text(difficulty.label),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Expanded(child: Text('Recitation level')),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .primaryContainer,
+                            borderRadius: BorderRadius.circular(12),
                           ),
+                          child: Text(
+                            RecitationDifficulty.label(
+                                state.recitationDifficulty),
+                            style: Theme.of(context)
+                                .textTheme
+                                .labelMedium
+                                ?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onPrimaryContainer,
+                                ),
+                          ),
+                        ),
                       ],
-                      onChanged: _savingDifficulty ? null : _setDifficulty,
                     ),
-                  ),
+                    Row(
+                      children: [
+                        IconButton(
+                          key: const Key('recitation-difficulty-decrease'),
+                          tooltip: 'Decrease level',
+                          onPressed: _savingDifficulty ||
+                                  state.recitationDifficulty <=
+                                      RecitationDifficulty.minLevel
+                              ? null
+                              : () => _setDifficulty(
+                                  state.recitationDifficulty - 1),
+                          icon: const Icon(Icons.remove_circle_outline),
+                        ),
+                        Expanded(
+                          child: Slider(
+                            key: const Key('recitation-difficulty'),
+                            value: state.recitationDifficulty.toDouble(),
+                            min: RecitationDifficulty.minLevel.toDouble(),
+                            max: RecitationDifficulty.maxLevel.toDouble(),
+                            divisions: RecitationDifficulty.maxLevel -
+                                RecitationDifficulty.minLevel,
+                            label: '${state.recitationDifficulty}',
+                            onChanged: _savingDifficulty
+                                ? null
+                                : (v) => _setDifficulty(v.round()),
+                          ),
+                        ),
+                        IconButton(
+                          key: const Key('recitation-difficulty-increase'),
+                          tooltip: 'Increase level',
+                          onPressed: _savingDifficulty ||
+                                  state.recitationDifficulty >=
+                                      RecitationDifficulty.maxLevel
+                              ? null
+                              : () => _setDifficulty(
+                                  state.recitationDifficulty + 1),
+                          icon: const Icon(Icons.add_circle_outline),
+                        ),
+                      ],
+                    ),
+                    Text(
+                      '${RecitationDifficulty.description(state.recitationDifficulty)} '
+                      '(1 = Most forgiving · 10 = Strictest. Applies to new Normal and Hifz sessions.)',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onSurfaceVariant,
+                          ),
+                    ),
+                  ],
                 ),
                 SwitchListTile(
                   title: const Text('Daily reminder notifications'),
