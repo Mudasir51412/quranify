@@ -25,8 +25,12 @@ class _Variation:
 class GuidedRecitation(LiveRecitation):
     def __init__(self, window: dict[int, str], *,
                  difficulty: int = DEFAULT_DIFFICULTY,
-                 vocabulary: set[str] | None = None):
+                 vocabulary: set[str] | None = None,
+                 gate_mode: str = "word"):
         super().__init__(window)
+        if gate_mode not in {"word", "ayah", "continuous"}:
+            raise ValueError("Unknown gate mode")
+        self.gate_mode = gate_mode
         self.active_ayah = self.words[0].ayah
         self.ayah_start = 0
         self.retry_index: int | None = None
@@ -52,6 +56,10 @@ class GuidedRecitation(LiveRecitation):
 
     @property
     def blocked(self) -> bool:
+        if self.gate_mode == "continuous":
+            return False
+        if self.gate_mode == "ayah" and self.cursor < self.ayah_end:
+            return False
         return any(not self.mistakes[i]["corrected"]
                    for i in range(self.ayah_start, self.cursor) if i in self.mistakes)
 
@@ -97,51 +105,216 @@ class GuidedRecitation(LiveRecitation):
         self.earlier_word = None
 
     def _retry(self, final: bool):
-        # A retry is one spoken word. Wait for a breath/explicit pause so a
-        # following phrase cannot accidentally satisfy the selected target.
-        if not final and len(self.pending) <= 3:
+        ayah_len = self.ayah_end - self.ayah_start
+        # Wait for a breath/explicit pause so a following phrase cannot
+        # accidentally satisfy the selected target, while allowing the reciter
+        # to read preceding words (or the whole ayah) up to the target.
+        if not final and len(self.pending) <= max(3, ayah_len + 2):
             return
         if not self.pending:
             return
         index = self.retry_index
-        key = _word_key("".join(w.text for w in self.pending))
         expected = self.words[index].normalized
+        steps = self._align_retry_phrase(index)
+        target_step = next((s for s in steps if s[0] == index), None) if steps else None
+        if target_step is not None:
+            _, p_start, p_end, kind = target_step
+            target_tokens = self.pending[p_start:p_end]
+            heard = target_tokens[0]
+            key = _word_key("".join(w.text for w in target_tokens))
+            target_only = len(steps) == 1
+            allow_pause = (index + 1 == self.ayah_end) or (p_end == len(self.pending))
+        else:
+            p_start, p_end, kind = 0, len(self.pending), None
+            target_tokens = self.pending
+            heard = self.pending[0]
+            key = _word_key("".join(w.text for w in self.pending))
+            target_only = True
+            allow_pause = True
         pausal = index + 1 == self.ayah_end and expected.endswith("ة") and key == expected[:-1] + "ه"
-        heard = self.pending[0]
-        variant = self._variant(expected, key) if len(self.pending) == 1 else None
-        weak_exact = (len(self.pending) == 1 and key == expected and heard.borderline)
+        # Isolated single-word retries frequently drop silent hamzat-wasl prefixes (ٱل / ا).
+        isolated_stem = (
+            target_only
+            and len(target_tokens) == 1
+            and self.profile.allow_borderline_variant
+            and expected.startswith("ال")
+            and len(expected) >= 5
+            and (
+                key == expected[2:]
+                or key == expected[1:]
+                or self._variant(expected[2:], key) is not None
+                or self._variant(expected[1:], key) is not None
+            )
+        )
+        variant = self._variant(expected, key) if len(target_tokens) == 1 else None
+        weak_exact = (len(target_tokens) == 1 and key == expected and heard.borderline)
         split = (self.profile.allow_soft_match and key == expected
-                 and self._split_evidence(self.pending))
+                 and self._split_evidence(target_tokens))
         retry_again = self.profile.allow_soft_match and bool(
             (variant and self.profile.allow_variation_retry) or weak_exact or split
         )
-        matched_retry = False
-        if (retry_again and self.mistakes[index]["reason"] != "harakat"
-                and self._retry_supported(heard, expected, variant, weak_exact, split)):
+        matched_retry = isolated_stem and self._supported(heard) and (
+            heard.reliable or (self.profile.allow_borderline_exact and self._supported_borderline(heard))
+        )
+        if (not matched_retry and retry_again and self.mistakes[index]["reason"] != "harakat"
+                and self._retry_supported(target_tokens, heard, expected, variant, weak_exact, split)):
             observation = (index, key)
             matched_retry = self.profile.immediate_retry or self._target_variation == observation
             self._target_variation = None if matched_retry else observation
-        else:
+        elif not matched_retry:
             self._target_variation = None
-        if matched_retry or (len(self.pending) <= 3 and (key == expected or pausal)
-                             and all(w.reliable for w in self.pending)):
-            if len(self.pending) != 1 or pausal or matched_retry:
-                heard = replace(heard, text=expected, reliable=True, pronunciation_evidence=False)
-            errors = compare_word_harakat(
-                self.words[index].text, heard.text, allow_pause=True)[0] if heard.pronunciation_evidence else []
-            if not errors:
-                self._match(index, heard)
+        exact_target = (
+            (target_step is not None and kind in ("exact", "pausal", "exact_split", "joined"))
+            or (len(target_tokens) <= 3 and (key == expected or pausal)
+                and all(w.reliable for w in target_tokens))
+        )
+        if matched_retry or exact_target:
+            if len(target_tokens) != 1 or pausal or matched_retry or kind == "joined":
+                heard = replace(heard, text=expected, reliable=True,
+                                pronunciation_evidence=False, tajweed_errors=(),
+                                verified_pronunciation=False)
+            if heard.tajweed_errors:
+                if self.mistakes[index]["reason"] == "harakat":
+                    self.mistakes[index]["harakat_errors"] = [dict(e) for e in heard.tajweed_errors]
+            else:
+                errors = compare_word_harakat(
+                    self.words[index].text, heard.text, allow_pause=allow_pause)[0] if heard.pronunciation_evidence else []
+                if not errors:
+                    self._match(index, heard)
         self.retry_result = ("correct" if self.mistakes[index]["corrected"]
                              else "repeat" if retry_again else "incorrect")
+        if self.mistakes[index]["corrected"] and steps:
+            for abs_w, ps, pe, step_kind in steps:
+                if abs_w < self.cursor or abs_w != self.cursor:
+                    continue
+                if step_kind not in ("exact", "pausal", "exact_split", "joined"):
+                    break
+                tok = self.pending[ps]
+                if step_kind != "exact":
+                    tok = replace(tok, text=self.words[abs_w].text, reliable=True, pronunciation_evidence=False)
+                self._record_match(tok, self.pending[pe - 1])
+                if self.states.get(abs_w) != "matched":
+                    break
         self.retry_index = None
         self.pending.clear()
         self._advance_ayah()
 
-    def _retry_supported(self, heard, expected, variant, weak_exact, split) -> bool:
+    def _align_retry_phrase(self, index: int) -> list[tuple[int, int, int, str]] | None:
+        ayah_len = self.ayah_end - self.ayah_start
+        target_rel = index - self.ayah_start
+        total = len(self.pending)
+
+        def match_span(require_target: bool, max_skips: int) -> list[tuple[int, int, int, str]] | None:
+            memo: dict[tuple[int, int, int], list[tuple[int, int, int, str]] | None] = {}
+
+            def solve(pos_p: int, pos_w: int, skips: int) -> list[tuple[int, int, int, str]] | None:
+                state = (pos_p, pos_w, skips)
+                if state in memo:
+                    return memo[state]
+                if pos_p == total:
+                    res = [] if (not require_target or pos_w > target_rel) else None
+                    memo[state] = res
+                    return res
+                if pos_w >= ayah_len:
+                    memo[state] = None
+                    return None
+                abs_w = self.ayah_start + pos_w
+                exp = self.words[abs_w].normalized
+                is_target = pos_w == target_rel
+                already_matched = pos_w < target_rel and self.states.get(abs_w) == "matched"
+                p = self.pending[pos_p]
+                k = _word_key(p.text)
+                pausal_ok = abs_w + 1 == self.ayah_end and exp.endswith("ة") and k == exp[:-1] + "ه"
+                ctx_ok = p.reliable or (already_matched and p.borderline)
+
+                # 1. Single-token match
+                kind: str | None = None
+                if is_target:
+                    if pausal_ok and p.reliable:
+                        kind = "pausal"
+                    elif k == exp and p.reliable:
+                        kind = "exact"
+                    elif k == exp and p.borderline and self.profile.allow_soft_match:
+                        kind = "weak_exact"
+                    elif self.profile.allow_soft_match and self._variant(exp, k) is not None:
+                        kind = "soft"
+                else:
+                    if (k == exp or pausal_ok) and ctx_ok:
+                        kind = "pausal" if pausal_ok else "exact"
+                    elif already_matched and p.reliable and self._variant(exp, k) is not None:
+                        kind = "soft"
+                if kind is not None:
+                    tail = solve(pos_p + 1, pos_w + 1, skips)
+                    if tail is not None:
+                        res = [(abs_w, pos_p, pos_p + 1, kind), *tail]
+                        memo[state] = res
+                        return res
+
+                # 2. Split word across 2 or 3 tokens
+                for n in (2, 3):
+                    if pos_p + n > total:
+                        break
+                    pieces = self.pending[pos_p:pos_p + n]
+                    if _word_key("".join(w.text for w in pieces)) != exp:
+                        continue
+                    split_kind: str | None = None
+                    if all(w.reliable for w in pieces):
+                        split_kind = "exact_split"
+                    elif is_target and self.profile.allow_soft_match and self._split_evidence(pieces):
+                        split_kind = "soft_split"
+                    elif already_matched and (all(w.reliable or w.borderline for w in pieces)
+                                              or self._split_evidence(pieces)):
+                        split_kind = "exact_split"
+                    if split_kind is not None:
+                        tail = solve(pos_p + n, pos_w + 1, skips)
+                        if tail is not None:
+                            res = [(abs_w, pos_p, pos_p + n, split_kind), *tail]
+                            memo[state] = res
+                            return res
+
+                # 3. Joined negation (e.g. "ولا الضالين" -> "وللضالين")
+                if pos_w + 1 < ayah_len and p.reliable:
+                    joined = _joined_negation(exp, self.words[abs_w + 1].normalized)
+                    if joined and k == joined:
+                        tail = solve(pos_p + 1, pos_w + 2, skips)
+                        if tail is not None:
+                            res = [
+                                (abs_w, pos_p, pos_p + 1, "joined"),
+                                (abs_w + 1, pos_p, pos_p + 1, "joined"),
+                                *tail,
+                            ]
+                            memo[state] = res
+                            return res
+
+                # 4. Elided already-matched prefix word (not immediately before target)
+                if pos_p > 0 and skips < max_skips and already_matched and pos_w != target_rel - 1:
+                    tail = solve(pos_p, pos_w + 1, skips + 1)
+                    if tail is not None:
+                        memo[state] = tail
+                        return tail
+
+                memo[state] = None
+                return None
+
+            start_limit = target_rel if require_target else ayah_len - 1
+            for start_rel in range(start_limit, -1, -1):
+                matched = solve(0, start_rel, 0)
+                if matched is not None:
+                    return matched
+            return None
+
+        contiguous = match_span(require_target=True, max_skips=0)
+        if contiguous is not None:
+            return contiguous
+        if match_span(require_target=False, max_skips=0) is not None:
+            return None
+        return match_span(require_target=True, max_skips=1)
+
+    def _retry_supported(self, tokens, heard, expected, variant, weak_exact, split) -> bool:
         if weak_exact:
             return self.profile.allow_borderline_exact and self._supported_borderline(heard)
         if split:
-            return self.profile.split_both_weak or sum(not w.reliable for w in self.pending) == 1
+            return self.profile.split_both_weak or sum(not w.reliable for w in tokens) == 1
         if (not self.profile.allow_variation_retry or not self._supported(heard)
                 or not (heard.reliable or (self.profile.allow_borderline_single_anchor and self._supported_borderline(heard)))
                 or len(expected) < self.profile.min_sound_length):
@@ -203,6 +376,17 @@ class GuidedRecitation(LiveRecitation):
                 continue
             borderline_expected = (self.profile.allow_borderline_exact
                                    and key == expected and heard.borderline)
+            if self.gate_mode != "word" and heard.reliable:
+                search_start = 0 if self.gate_mode == "continuous" else self.ayah_start
+                fixable = [
+                    i for i in range(search_start, self.cursor)
+                    if (i in self.uncertain or (i in self.mistakes and not self.mistakes[i]["corrected"]))
+                    and self.words[i].normalized == key
+                ]
+                if fixable:
+                    self._match(fixable[-1], heard)
+                    self.pending.pop(0)
+                    continue
             if not borderline_expected and any(w.normalized == key for w in self.words[self.ayah_start:self.cursor]):
                 if heard.reliable and self.words[self.cursor - 1].normalized == key:
                     self.preceding_word = heard
@@ -225,15 +409,24 @@ class GuidedRecitation(LiveRecitation):
                                                    reliable=True, pronunciation_evidence=False), anchor)
                     continue
             at_end = self.cursor + 1 == self.ayah_end
+            prev_cursor = self.cursor
             flagged = (self._flag_final_error(heard, key, expected, final) if at_end
                        else self._flag_local_error(heard, key, expected, following))
             if flagged:
-                # The anchor verifies the position of the error. User audio
-                # collected after that error belongs to the old segment.
-                self.pending.clear()
                 self.repeat_index = None
                 self._variation = None
-                return
+                if self.gate_mode == "word":
+                    # The anchor verifies the position of the error. User audio
+                    # collected after that error belongs to the old segment.
+                    self.pending.clear()
+                    return
+                # In ayah/continuous flow, consume only a substituted word and keep
+                # trailing anchor words so recitation continues uninterrupted.
+                if (self.cursor == prev_cursor + 1
+                        and self.mistakes.get(prev_cursor, {}).get("type") == "incorrect"):
+                    self.pending.pop(0)
+                self._advance_ayah()
+                continue
             if (following and self.cursor + 1 < self.ayah_end
                     and _word_key(following.text) == self.words[self.cursor + 1].normalized):
                 # The audio at the expected position was inconclusive.
@@ -467,8 +660,10 @@ class GuidedRecitation(LiveRecitation):
     def _allows_variation(self, variant: RecognitionVariant) -> bool:
         if not self.profile.allow_variation_retry:
             return False
-        if variant in (RecognitionVariant.VOWEL, RecognitionVariant.VOWEL_ECHO, RecognitionVariant.SOUND):
+        if variant in (RecognitionVariant.VOWEL, RecognitionVariant.VOWEL_ECHO):
             return True
+        if variant == RecognitionVariant.SOUND:
+            return self.profile.allow_sound_variation
         if variant in (RecognitionVariant.ECHO, RecognitionVariant.DOUBLE_VOWEL_ECHO):
             return self.profile.allow_echo
         if variant == RecognitionVariant.EDGE_OR_SHORT_ECHO:
@@ -592,8 +787,7 @@ class GuidedRecitation(LiveRecitation):
                 or self.cursor + 1 >= self.ayah_end
                 or _word_key(following.text) != self.words[self.cursor + 1].normalized):
             return False
-        if (_extra_repeated_letters(key, expected)
-                or any(i >= self.ayah_end for i in self.word_positions.get(key, []))):
+        if _extra_repeated_letters(key, expected):
             return False
         overlap = min(heard.end, following.end) - max(heard.start, following.start)
         joined = _joined_negation(expected, self.words[self.cursor + 1].normalized)

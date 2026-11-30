@@ -16,9 +16,13 @@ class Settings:
     transcriber: str = os.environ.get("QURANIFY_TRANSCRIBER", "whisper")
     inference_device: str = os.environ.get("QURANIFY_DEVICE", "auto")  # auto | cpu | cuda
     inference_engine: str = os.environ.get("QURANIFY_ENGINE", "auto")
+    compute_type: str = os.environ.get("QURANIFY_COMPUTE_TYPE", "auto")  # auto | float16 | int8_float16 | int8
+    live_vad: bool = os.environ.get("QURANIFY_LIVE_VAD", "1").strip().lower() not in {"0", "false", "no"}
     warm_model_on_startup: bool = os.environ.get("QURANIFY_WARMUP", "1").strip().lower() not in {"0", "false", "no"}
     optimized_model_dir: str = os.environ.get(
         "QURANIFY_LIVE_MODEL", str(Path(__file__).resolve().parents[2] / "models" / "whisper-small-quran-ct2"))
+    ctc_model_dir: str = os.environ.get(
+        "QURANIFY_CTC_MODEL", str(Path(__file__).resolve().parents[2] / "models" / "tajweed-v2-onnx"))
 
 
 settings = Settings()

@@ -85,7 +85,7 @@ def test_guided_targeted_variant_depends_on_difficulty(level):
             assert (reliability and not guided.blocked)
             break
         else:
-            assert level == 6
+            assert level in (5, 6)
             assert guided.retry_result == "repeat"
     assert guided.mistakes[1]["corrected"] is (level != 10)
     assert guided.mistakes[1]["type"] == "skipped"
@@ -757,7 +757,7 @@ def test_guided_wire_retry_accepts_a_supported_exact_word_by_level(
 
 
 @pytest.mark.parametrize(("difficulty", "advances"), [
-    (3, (True, True)), (6, (False, True)), (10, (False, False)),
+    (2, (True, True)), (5, (False, True)), (10, (False, False)),
 ])
 def test_wider_guided_policy_on_identical_websocket_audio(streaming_client, monkeypatch, difficulty, advances):
     client, fake = streaming_client
@@ -1104,3 +1104,149 @@ def test_hallucinated_tail_during_pause_cannot_anchor_a_skip(streaming_client):
             pass
         assert review["scored_words"] == 1
         assert review["mistakes"] == []
+
+
+def test_audio_buffer_adapts_to_steady_ambient_noise():
+    buffer = AudioBuffer()
+    rng = np.random.default_rng(7)
+    steady_noise = (rng.normal(0, 0.015, 8000) * 32768).clip(-32767, 32767).astype("<i2").tobytes()
+    for _ in range(12):
+        buffer.append(steady_noise)
+    # After adapting to steady room noise, voice_end must not keep advancing on the noise floor.
+    previous_end = buffer.voice_end
+    for _ in range(6):
+        buffer.append(steady_noise)
+    assert buffer.voice_end == previous_end
+    assert not buffer.speech_active
+    speech = (np.sin(np.arange(8000) * 0.1) * 8000).astype("<i2").tobytes()
+    buffer.append(speech)
+    assert buffer.speech_active
+    assert buffer.voice_end == buffer.received
+
+
+def test_guided_flags_wrong_word_even_if_it_occurs_in_a_later_ayah():
+    guided = GuidedRecitation({1: "قُلْ هُوَ أَحَدٌ", 2: "ٱللَّهُ ٱلصَّمَدُ"})
+    guided.accept([SpokenWord("قُلْ", 0.05, 0.25), SpokenWord("اللَّهُ", 0.30, 0.55),
+                   SpokenWord("أَحَدٌ", 0.60, 0.90)])
+    assert guided.states[1] == "incorrect"
+    assert guided.mistakes[1]["type"] == "incorrect"
+
+
+def test_live_feedback_includes_mic_telemetry_and_tentative_words(streaming_client):
+    client, _ = streaming_client
+    token = register(client)
+    voice = (np.sin(np.arange(8000) * 0.1) * 6000).astype("<i2").tobytes()
+    with client.websocket_connect("/recite/live") as ws:
+        ws.send_json({"token": token, "surah": 112, "from_ayah": 1})
+        assert ws.receive_json()["type"] == "ready"
+        ws.send_bytes(voice)
+        update = ws.receive_json()
+        assert update["type"] == "feedback"
+        assert 0.0 <= update["mic_level"] <= 1.0
+        assert update["vad_active"] is True
+        assert update["tentative_words"] == ["قُلْ", "اللَّهُ"]
+        ws.send_json({"type": "stop"})
+        while ws.receive_json()["type"] != "finished":
+            pass
+
+
+def test_guided_retry_accepts_previous_words_or_full_ayah_with_wrong_word():
+    # Last word wrong -> tap last word -> read previous word + wrong word.
+    guided = GuidedRecitation({1: "قُلْ هُوَ ٱللَّهُ أَحَدٌ", 2: "ٱللَّهُ ٱلصَّمَدُ"})
+    guided.accept([
+        SpokenWord("قل", 0.0, 0.2),
+        SpokenWord("هو", 0.25, 0.45),
+        SpokenWord("الله", 0.5, 0.7),
+        SpokenWord("كل", 0.75, 1.0),
+    ], final=True)
+    assert guided.mistakes[3]["type"] == "incorrect"
+    assert guided.blocked
+    guided.begin_segment(ayah=1, word_index=3)
+    guided.accept(["الله", "احد"], final=True)
+    assert guided.retry_result == "correct"
+    assert guided.mistakes[3]["corrected"]
+    assert guided.snapshot()["current_ayah"] == 2
+
+    # Last word wrong -> tap last word -> stream complete ayah before pausing.
+    guided_full = GuidedRecitation({1: "قُلْ هُوَ ٱللَّهُ أَحَدٌ", 2: "ٱللَّهُ ٱلصَّمَدُ"})
+    guided_full.accept([
+        SpokenWord("قل", 0.0, 0.2),
+        SpokenWord("هو", 0.25, 0.45),
+        SpokenWord("الله", 0.5, 0.7),
+        SpokenWord("كل", 0.75, 1.0),
+    ], final=True)
+    guided_full.begin_segment(ayah=1, word_index=3)
+    guided_full.accept(["قل", "هو", "الله"], final=False)
+    assert guided_full.retry_result is None
+    guided_full.accept(["احد"], final=False)
+    assert guided_full.retry_result is None
+    guided_full.accept([], final=True)
+    assert guided_full.retry_result == "correct"
+    assert guided_full.mistakes[3]["corrected"]
+    assert guided_full.snapshot()["current_ayah"] == 2
+
+    # Middle word wrong -> read previous word + wrong word keeps rest of ayah pending.
+    mid = GuidedRecitation({1: "قُلْ هُوَ ٱللَّهُ أَحَدٌ", 2: "ٱللَّهُ ٱلصَّمَدُ"})
+    mid.accept(["قل", "هو", "كتاب", "احد"])
+    assert mid.mistakes[2]["type"] == "incorrect"
+    mid.begin_segment(ayah=1, word_index=2)
+    mid.accept(["هو", "الله"], final=True)
+    assert mid.retry_result == "correct"
+    assert mid.mistakes[2]["corrected"]
+    assert mid.snapshot()["current_ayah"] == 1
+    assert mid.snapshot()["current_word"] == 3
+
+    # Middle word wrong -> read complete ayah corrects it and finishes the ayah.
+    mid_full = GuidedRecitation({1: "قُلْ هُوَ ٱللَّهُ أَحَدٌ", 2: "ٱللَّهُ ٱلصَّمَدُ"})
+    mid_full.accept(["قل", "هو", "كتاب", "احد"])
+    mid_full.begin_segment(ayah=1, word_index=2)
+    mid_full.accept(["قل", "هو", "الله", "احد"], final=True)
+    assert mid_full.retry_result == "correct"
+    assert mid_full.mistakes[2]["corrected"]
+    assert mid_full.snapshot()["current_ayah"] == 2
+    assert mid_full.states == {0: "matched", 1: "matched", 2: "matched", 3: "matched"}
+
+
+def test_guided_retry_connected_negation_and_rejection_guards():
+    # Connected "ولا الضالين" joined as "وللضالين" clears "الضالين".
+    fatiha7 = GuidedRecitation({1: "غَيْرِ ٱلْمَغْضُوبِ عَلَيْهِمْ وَلَا ٱلضَّآلِّينَ"})
+    fatiha7.accept([
+        SpokenWord("غير", 0.0, 0.2),
+        SpokenWord("المغضوب", 0.25, 0.5),
+        SpokenWord("عليهم", 0.55, 0.8),
+        SpokenWord("ولا", 0.85, 1.0),
+        SpokenWord("كتاب", 1.05, 1.3),
+    ], final=True)
+    assert fatiha7.mistakes[4]["type"] == "incorrect"
+    fatiha7.begin_segment(ayah=1, word_index=4)
+    fatiha7.accept([SpokenWord("وللضالين", 0.0, 0.6)], final=True)
+    assert fatiha7.retry_result == "correct"
+    assert fatiha7.mistakes[4]["corrected"]
+    assert fatiha7.completed
+
+    # Repeated word in same ayah: reading earlier occurrence does not clear later occurrence.
+    rep = GuidedRecitation({
+        1: "صِرَٰطَ ٱلَّذِينَ أَنْعَمْتَ عَلَيْهِمْ غَيْرِ ٱلْمَغْضُوبِ عَلَيْهِمْ وَلَا ٱلضَّآلِّينَ",
+    })
+    rep.accept(["صراط", "الذين", "انعمت", "عليهم", "غير", "المغضوب", "كتاب", "ولا"])
+    assert rep.mistakes[6]["type"] == "incorrect"
+    rep.begin_segment(ayah=1, word_index=6)
+    rep.accept(["انعمت", "عليهم"], final=True)
+    assert rep.retry_result == "incorrect"
+    assert not rep.mistakes[6]["corrected"]
+
+    rep.begin_segment(ayah=1, word_index=6)
+    rep.accept(["المغضوب", "عليهم"], final=True)
+    assert rep.retry_result == "correct"
+    assert rep.mistakes[6]["corrected"]
+
+    # Harakat error on target word inside phrase still fails.
+    harakat_retry = GuidedRecitation({1: "قُلْ هُوَ أَحَدٌ"})
+    harakat_retry.accept(["قل", "كتاب", "احد"])
+    harakat_retry.begin_segment(ayah=1, word_index=1)
+    harakat_retry.accept([
+        SpokenWord("قُلْ", 0.0, 0.2),
+        SpokenWord("هُوُ", 0.25, 0.5, pronunciation_evidence=True),
+    ], final=True)
+    assert harakat_retry.retry_result == "incorrect"
+    assert not harakat_retry.mistakes[1]["corrected"]

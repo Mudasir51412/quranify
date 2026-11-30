@@ -28,6 +28,14 @@ class LiveFeedback {
   final int? retryWord;
   final String? retryResult;
   final int? repeatWord;
+  final String status;
+  final String transcription;
+  final List<String> tentativeWords;
+  final int inferenceMs;
+  final int audioBacklogMs;
+  final double micLevel;
+  final bool vadActive;
+  final int uncertainWords;
   final Map<WordPosition, LiveWord> words;
 
   LiveFeedback.fromJson(Map<String, dynamic> json)
@@ -39,6 +47,17 @@ class LiveFeedback {
         retryWord = json['retry_word'] as int?,
         retryResult = json['retry_result'] as String?,
         repeatWord = json['repeat_word'] as int?,
+        status = json['status'] as String? ?? 'listening',
+        transcription = json['transcription'] as String? ?? '',
+        tentativeWords = (json['tentative_words'] as List?)
+                ?.whereType<String>()
+                .toList(growable: false) ??
+            const [],
+        inferenceMs = json['inference_ms'] as int? ?? 0,
+        audioBacklogMs = json['audio_backlog_ms'] as int? ?? 0,
+        micLevel = (json['mic_level'] as num?)?.toDouble() ?? 0.0,
+        vadActive = json['vad_active'] == true,
+        uncertainWords = json['uncertain_words'] as int? ?? 0,
         words = {
           for (final w in json['words'] as List)
             (
@@ -76,6 +95,7 @@ class LiveRecitationSession {
     required this.surah,
     required this.fromAyah,
     this.difficulty = RecitationDifficulty.defaultLevel,
+    this.gate = 'word',
     AudioRecorder? recorder,
     WebSocketChannel Function(Uri)? connect,
   })  : _recorder = recorder ?? AudioRecorder(),
@@ -85,6 +105,7 @@ class LiveRecitationSession {
   final int surah;
   final int fromAyah;
   final int difficulty;
+  final String gate;
   final AudioRecorder _recorder;
   final WebSocketChannel Function(Uri) _connect;
   final _result = Completer<LiveFeedback?>();
@@ -99,6 +120,8 @@ class LiveRecitationSession {
   late final void Function() _onListening;
   late final void Function() _onPaused;
   late final void Function(LiveFeedback) _onFeedback;
+  void Function(double)? _onMicLevel;
+  DateTime _lastMicReport = DateTime.fromMillisecondsSinceEpoch(0);
   LiveFeedback? _latest;
   bool _startingMic = false;
   bool _hasCaptured = false;
@@ -114,10 +137,12 @@ class LiveRecitationSession {
     required void Function() onListening,
     required void Function() onPaused,
     required void Function(LiveFeedback) onFeedback,
+    void Function(double level)? onMicLevel,
   }) {
     _onListening = onListening;
     _onPaused = onPaused;
     _onFeedback = onFeedback;
+    _onMicLevel = onMicLevel;
     unawaited(_open());
     return _result.future;
   }
@@ -165,6 +190,7 @@ class LiveRecitationSession {
           'surah': surah,
           'from_ayah': fromAyah,
           'guided': true,
+          'gate': gate,
           'difficulty': difficulty,
         }),
       );
@@ -390,6 +416,22 @@ class LiveRecitationSession {
     if (chunk.length.isOdd) {
       _fail('The microphone returned incomplete PCM audio.');
       return;
+    }
+    final onMicLevel = _onMicLevel;
+    if (onMicLevel != null && chunk.length >= 2) {
+      final now = DateTime.now();
+      if (now.difference(_lastMicReport).inMilliseconds >= 100) {
+        _lastMicReport = now;
+        final data = ByteData.sublistView(chunk);
+        final count = chunk.length ~/ 2;
+        var sumSq = 0.0;
+        for (var i = 0; i < count; i++) {
+          final s = data.getInt16(i * 2, Endian.little) / 32768.0;
+          sumSq += s * s;
+        }
+        final rms = math.sqrt(sumSq / count);
+        onMicLevel(math.min(1.0, rms / 0.12));
+      }
     }
     try {
       for (var offset = 0; offset < chunk.length; offset += _maxFrameBytes) {

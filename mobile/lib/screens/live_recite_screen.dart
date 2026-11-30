@@ -66,6 +66,7 @@ class _ReciteScreenState extends State<ReciteScreen>
   _Phase _phase = _Phase.idle;
   LiveRecitationSession? _session;
   LiveFeedback? _feedback;
+  double _micLevel = 0.0;
   bool _finished = false;
 
   bool get _busy => _phase != _Phase.idle;
@@ -141,6 +142,7 @@ class _ReciteScreenState extends State<ReciteScreen>
 
   void _resetFeedback() {
     _feedback = null;
+    _micLevel = 0.0;
     _finished = false;
     _sessionError = null;
     _transform.value = Matrix4.identity();
@@ -161,6 +163,7 @@ class _ReciteScreenState extends State<ReciteScreen>
               surah: _surah,
               fromAyah: _fromAyah,
               difficulty: difficulty,
+              gate: 'word',
             );
     _session = session;
     setState(() {
@@ -178,7 +181,10 @@ class _ReciteScreenState extends State<ReciteScreen>
         },
         onPaused: () {
           if (mounted && _phase != _Phase.stopping) {
-            setState(() => _phase = _Phase.paused);
+            setState(() {
+              _micLevel = 0.0;
+              _phase = _Phase.paused;
+            });
           }
         },
         onFeedback: (update) {
@@ -191,10 +197,18 @@ class _ReciteScreenState extends State<ReciteScreen>
           });
           if (moved && _busy) _focusWord(update);
         },
+        onMicLevel: (level) {
+          if (mounted &&
+              _phase == _Phase.listening &&
+              (_micLevel - level).abs() >= 0.04) {
+            setState(() => _micLevel = level);
+          }
+        },
       );
       if (!mounted || review == null) return;
       setState(() {
         _feedback = review;
+        _micLevel = 0.0;
         _finished = true;
       });
       if (review.sessionId != null) unawaited(_app.refreshUser());
@@ -204,7 +218,10 @@ class _ReciteScreenState extends State<ReciteScreen>
       await session.close();
       if (mounted) {
         _session = null;
-        setState(() => _phase = _Phase.idle);
+        setState(() {
+          _micLevel = 0.0;
+          _phase = _Phase.idle;
+        });
         if (_leaving) {
           _leaving = false;
           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -468,6 +485,7 @@ class _ReciteScreenState extends State<ReciteScreen>
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      if (_phase == _Phase.listening) _liveTelemetry(),
                       Text(
                         _sessionError ?? status,
                         key: const Key('live-status'),
@@ -525,6 +543,121 @@ class _ReciteScreenState extends State<ReciteScreen>
               ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _liveTelemetry() {
+    final feedback = _feedback;
+    final level = math.max(_micLevel, feedback?.micLevel ?? 0.0).clamp(0.0, 1.0);
+    final vadActive = feedback?.vadActive == true;
+    final backlogMs = feedback?.audioBacklogMs ?? 0;
+    final tentative = feedback?.tentativeWords ?? const <String>[];
+    final transcript = feedback?.transcription.trim() ?? '';
+    final tailWords = transcript.isEmpty
+        ? const <String>[]
+        : transcript.split(RegExp(r'\s+'));
+    final heardTail = tentative.isNotEmpty
+        ? tentative.join(' ')
+        : tailWords.length <= 3
+            ? tailWords.join(' ')
+            : tailWords.sublist(tailWords.length - 3).join(' ');
+    final speechLabel = vadActive
+        ? 'Hearing speech'
+        : level > 0.06
+            ? 'Mic active'
+            : 'Mic ready';
+    final badgeColor = vadActive
+        ? const Color(0xFF145831)
+        : level > 0.06
+            ? const Color(0xFF0F4C81)
+            : Colors.black54;
+    return Padding(
+      key: const Key('live-telemetry'),
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(
+                vadActive ? Icons.graphic_eq : Icons.mic_none,
+                size: 16,
+                color: badgeColor,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                speechLabel,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: badgeColor,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: LinearProgressIndicator(
+                    key: const Key('live-mic-level'),
+                    value: level,
+                    minHeight: 5,
+                  ),
+                ),
+              ),
+              if (backlogMs >= 1200) ...[
+                const SizedBox(width: 8),
+                Text(
+                  'Lag ${(backlogMs / 1000).toStringAsFixed(1)}s',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: Theme.of(context).colorScheme.error,
+                  ),
+                ),
+              ],
+            ],
+          ),
+          if (heardTail.isNotEmpty ||
+              ((feedback?.uncertainWords ?? 0) > 0 &&
+                  feedback?.needsRetry != true))
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Row(
+                children: [
+                  if ((feedback?.uncertainWords ?? 0) > 0 &&
+                      feedback?.needsRetry != true)
+                    const Padding(
+                      padding: EdgeInsets.only(right: 8),
+                      child: Text(
+                        'Checking word…',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFFB45309),
+                        ),
+                      ),
+                    ),
+                  if (heardTail.isNotEmpty)
+                    Expanded(
+                      child: Text(
+                        tentative.isNotEmpty
+                            ? 'Hearing: $heardTail'
+                            : 'Heard: $heardTail',
+                        textDirection: TextDirection.rtl,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Colors.black54,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -717,7 +850,11 @@ class _ReciteScreenState extends State<ReciteScreen>
               border: cursor
                   ? const Border(
                       bottom: BorderSide(color: Colors.black87, width: 2))
-                  : null,
+                  : !hidden && mark == LiveWord.unresolved
+                      ? const Border(
+                          bottom:
+                              BorderSide(color: Color(0xFFD97706), width: 2))
+                      : null,
             ),
             child: Center(
               child: RichText(
@@ -943,7 +1080,17 @@ class _ReciteScreenState extends State<ReciteScreen>
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(text, style: arabicStyle(size: 26, color: foreground)),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  border: mark == LiveWord.unresolved
+                      ? const Border(
+                          bottom:
+                              BorderSide(color: Color(0xFFD97706), width: 2))
+                      : null,
+                ),
+                child: Text(text,
+                    style: arabicStyle(size: 26, color: foreground)),
+              ),
               if (label != null)
                 Text(
                   label,

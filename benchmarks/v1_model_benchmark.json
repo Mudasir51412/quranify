@@ -1,0 +1,277 @@
+{
+  "model": "basharalrfooh/whisper-small-quran",
+  "engine": "hybrid",
+  "compute_type": "auto",
+  "live_vad": true,
+  "offline_conditions": {
+    "clean": {
+      "mean_wer_norm": 0.2103,
+      "median_ms": 336.9,
+      "p95_ms": 1192.3,
+      "rows": [
+        {
+          "surah": 112,
+          "ayah": 1,
+          "ms": 255.0,
+          "wer_norm": 0.0,
+          "hyp": "قُلْ هُوَ اللَّهُ أَحَدٌ"
+        },
+        {
+          "surah": 112,
+          "ayah": 2,
+          "ms": 245.3,
+          "wer_norm": 0.0,
+          "hyp": "اللَّهُ الصَّمَدُ"
+        },
+        {
+          "surah": 112,
+          "ayah": 3,
+          "ms": 322.6,
+          "wer_norm": 0.5,
+          "hyp": "لَمْ يَلِدْ وَلَا امْيُولَدْ"
+        },
+        {
+          "surah": 112,
+          "ayah": 4,
+          "ms": 378.5,
+          "wer_norm": 0.0,
+          "hyp": "وَلَمْ يَكُن لَّهُ كُفُوًا أَحَدٌ"
+        },
+        {
+          "surah": 1,
+          "ayah": 5,
+          "ms": 425.4,
+          "wer_norm": 0.75,
+          "hyp": "إِيَّاكَ نَعْبُدُ وإِنْيَا كَنَا اسْتَعِينَا"
+        },
+        {
+          "surah": 1,
+          "ayah": 6,
+          "ms": 336.9,
+          "wer_norm": 0.0,
+          "hyp": "اهدِنَـــا الصِّرَاطَ المُستَقِيمَ"
+        },
+        {
+          "surah": 1,
+          "ayah": 7,
+          "ms": 1192.3,
+          "wer_norm": 0.2222,
+          "hyp": "صِرَاطَ الَّذِينَ أَنعَمتَ عَلَيهِمْ غَيرِ المَغضُوبِ عَنَهُمْ وَلاَ الضَّاءرِينِ"
+        }
+      ]
+    },
+    "quiet_mic_-18dB": {
+      "mean_wer_norm": 0.2103,
+      "median_ms": 327.6,
+      "p95_ms": 1229.8,
+      "rows": [
+        {
+          "surah": 112,
+          "ayah": 1,
+          "ms": 260.5,
+          "wer_norm": 0.0,
+          "hyp": "قُلْ هُوَ اللَّهُ أَحَدٌ"
+        },
+        {
+          "surah": 112,
+          "ayah": 2,
+          "ms": 209.6,
+          "wer_norm": 0.0,
+          "hyp": "اللَّهُ الصَّمَدُ"
+        },
+        {
+          "surah": 112,
+          "ayah": 3,
+          "ms": 324.8,
+          "wer_norm": 0.5,
+          "hyp": "لَمْ يَلِدْ وَلَا امْيُولَدْ"
+        },
+        {
+          "surah": 112,
+          "ayah": 4,
+          "ms": 366.7,
+          "wer_norm": 0.0,
+          "hyp": "وَلَمْ يَكُن لَّهُ كُفُوًا أَحَدٌ"
+        },
+        {
+          "surah": 1,
+          "ayah": 5,
+          "ms": 441.1,
+          "wer_norm": 0.75,
+          "hyp": "إِيَّاكَ نَعْبُدُ وإِنْيَا كَنَا اسْتَعِينَا"
+        },
+        {
+          "surah": 1,
+          "ayah": 6,
+          "ms": 327.6,
+          "wer_norm": 0.0,
+          "hyp": "اهدِنَـــا الصِّرَاطَ المُستَقِيمَ"
+        },
+        {
+          "surah": 1,
+          "ayah": 7,
+          "ms": 1229.8,
+          "wer_norm": 0.2222,
+          "hyp": "صِرَاطَ الَّذِينَ أَنعَمتَ عَلَيهِمْ غَيرِ المَغضُوبِ عَنَهُمْ وَلاَ الضَّاءرِينِ"
+        }
+      ]
+    },
+    "noisy_10dB_SNR": {
+      "mean_wer_norm": 0.2262,
+      "median_ms": 348.8,
+      "p95_ms": 1686.5,
+      "rows": [
+        {
+          "surah": 112,
+          "ayah": 1,
+          "ms": 308.2,
+          "wer_norm": 0.0,
+          "hyp": "قُلْ هُوَ اللَّهُ أَحَدٌ"
+        },
+        {
+          "surah": 112,
+          "ayah": 2,
+          "ms": 215.6,
+          "wer_norm": 0.0,
+          "hyp": "اللَّهُ الصَّمَدُ"
+        },
+        {
+          "surah": 112,
+          "ayah": 3,
+          "ms": 348.8,
+          "wer_norm": 0.5,
+          "hyp": "لَمْ يَلِدْ وَلَا الْمُولَدُ"
+        },
+        {
+          "surah": 112,
+          "ayah": 4,
+          "ms": 375.0,
+          "wer_norm": 0.0,
+          "hyp": "وَلَمْ يَكُن لَّهُ كُفُوًا أَحَدٌ"
+        },
+        {
+          "surah": 1,
+          "ayah": 5,
+          "ms": 411.7,
+          "wer_norm": 0.75,
+          "hyp": "إِيَّاكَ نَعْبُدُ وإِنْيَا كَنَا اسْتَعِينَا"
+        },
+        {
+          "surah": 1,
+          "ayah": 6,
+          "ms": 314.1,
+          "wer_norm": 0.0,
+          "hyp": "اهدِنَـــا الصِّرَاطَ المُستَقِيمَ"
+        },
+        {
+          "surah": 1,
+          "ayah": 7,
+          "ms": 1686.5,
+          "wer_norm": 0.3333,
+          "hyp": "صِرَاطَ الَّذِينَ أَنعَمتَ عَلَيهِمْ غَيرِ المَغضُوبِ عَنَهُمْ وَلاَ الضَّاءرَانَ يَوَلَّوُا"
+        }
+      ]
+    },
+    "noisy_5dB_SNR": {
+      "mean_wer_norm": 0.2421,
+      "median_ms": 309.4,
+      "p95_ms": 590.2,
+      "rows": [
+        {
+          "surah": 112,
+          "ayah": 1,
+          "ms": 283.6,
+          "wer_norm": 0.0,
+          "hyp": "قُلْ هُوَ اللَّهُ أَحَدٌ"
+        },
+        {
+          "surah": 112,
+          "ayah": 2,
+          "ms": 247.5,
+          "wer_norm": 0.0,
+          "hyp": "اللَّهُ الصَّمَدُ"
+        },
+        {
+          "surah": 112,
+          "ayah": 3,
+          "ms": 266.6,
+          "wer_norm": 0.25,
+          "hyp": "لَمْ يَلِدْ وَلَن يُولَدْ"
+        },
+        {
+          "surah": 112,
+          "ayah": 4,
+          "ms": 346.4,
+          "wer_norm": 0.0,
+          "hyp": "وَلَمْ يَكُن لَّهُ كُفُوًا أَحَدٌ"
+        },
+        {
+          "surah": 1,
+          "ayah": 5,
+          "ms": 415.9,
+          "wer_norm": 1.0,
+          "hyp": "إِنْ يَاكَ نَعْبُدُ وإِيَّا كَنَسْتَعِينَ"
+        },
+        {
+          "surah": 1,
+          "ayah": 6,
+          "ms": 309.4,
+          "wer_norm": 0.0,
+          "hyp": "اهدِنَـــا الصِّرَاطَ المُستَقِيمَ"
+        },
+        {
+          "surah": 1,
+          "ayah": 7,
+          "ms": 590.2,
+          "wer_norm": 0.4444,
+          "hyp": "صِرَاطَ الَّذِينَ أَنعَمتَ عَلَيهِمْ غَيْرٍ مَّغضُوبِ عَنَهُمْ وَلِلظَّامٍ"
+        }
+      ]
+    },
+    "negative_control_noise": {
+      "vad_triggered": false,
+      "false_words": 0
+    }
+  },
+  "offline_ctc_conditions": {
+    "clean": {
+      "word_false_error_rate": 0.0,
+      "median_ms": 88.2,
+      "p95_ms": 197.8
+    },
+    "quiet_mic_-18dB": {
+      "word_false_error_rate": 0.0,
+      "median_ms": 78.1,
+      "p95_ms": 207.6
+    },
+    "noisy_10dB_SNR": {
+      "word_false_error_rate": 0.0323,
+      "median_ms": 73.0,
+      "p95_ms": 177.7
+    },
+    "noisy_5dB_SNR": {
+      "word_false_error_rate": 0.1613,
+      "median_ms": 71.8,
+      "p95_ms": 217.3
+    }
+  },
+  "live_stream": {
+    "ready": {
+      "type": "ready",
+      "device": "cuda",
+      "sample_rate": 16000,
+      "engine": "hybrid",
+      "guided": true,
+      "difficulty": 5
+    },
+    "first_tentative_s": 0.368,
+    "first_scored_s": 0.769,
+    "inference_median_ms": 62,
+    "inference_p95_ms": 90,
+    "inference_max_ms": 97,
+    "max_backlog_ms": 0,
+    "mistakes": [],
+    "matched_words": 15,
+    "scored_words": 15
+  }
+}

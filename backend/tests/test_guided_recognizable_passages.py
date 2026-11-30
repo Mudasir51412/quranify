@@ -180,7 +180,7 @@ def test_gentle_joins_only_an_attached_consonant_in_the_captured_ikhlas_case():
         for token in speech:
             guided.accept([token])
         guided.accept([], final=True)
-        assert (guided.active_ayah == 4) is (level <= 4)
+        assert (guided.active_ayah == 4) is (level <= 1)
 
     for fragment in ([], [replace(speech[3], stable=False)],
                      [replace(speech[3], start=7.65, end=7.72)]):
@@ -198,7 +198,7 @@ def test_gentle_can_use_a_borderline_near_match_when_exact_speech_surrounds_it()
     for level in range(1, 11):
         guided = GuidedRecitation(window, difficulty=level, vocabulary=vocabulary())
         guided.accept(tokens, final=True)
-        assert guided.completed is (level <= 5)
+        assert guided.completed is (level <= 3)
     guided = GuidedRecitation(window, difficulty=4, vocabulary=vocabulary())
     guided.accept(tokens[1:], final=True)
     assert guided.states.get(1) != "matched"

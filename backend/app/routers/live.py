@@ -4,6 +4,7 @@ import json
 import logging
 import time
 from dataclasses import replace
+from typing import Literal
 
 import numpy as np
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
@@ -23,8 +24,10 @@ from .analyze import get_transcriber
 router = APIRouter(tags=["live recitation"])
 logger = logging.getLogger(__name__)
 SAMPLE_RATE = 16000
-UPDATE_SAMPLES = 8000  # 500 ms of new audio, never an ayah boundary.
+UPDATE_SAMPLES = 5600  # 350 ms of new audio, never an ayah boundary.
+UPDATE_INTERVAL_SECONDS = 0.35
 MAX_BUFFER_SAMPLES = SAMPLE_RATE * 20
+BASE_RMS_THRESHOLD = 0.008
 
 
 class StartRecitation(BaseModel):
@@ -32,6 +35,7 @@ class StartRecitation(BaseModel):
     surah: int = Field(ge=1, le=114, strict=True)
     from_ayah: int = Field(ge=1, le=286, strict=True)
     guided: bool = False
+    gate: Literal["word", "ayah", "continuous"] = "word"
     difficulty: int = Field(default=DEFAULT_DIFFICULTY, ge=MIN_DIFFICULTY, le=MAX_DIFFICULTY, strict=True)
 
 
@@ -43,6 +47,9 @@ class AudioBuffer:
         self.voice_end = 0
         self.stopped = False
         self.discard_retry = False
+        self.noise_floor = BASE_RMS_THRESHOLD
+        self.last_rms = 0.0
+        self.speech_active = False
         self.changed = asyncio.Event()
 
     def append(self, frame: bytes):
@@ -53,9 +60,24 @@ class AudioBuffer:
         self.pcm.extend(frame)
         self.received += len(frame) // 2
         samples = np.frombuffer(frame, dtype="<i2").astype(np.float32) / 32768
-        if float(np.sqrt(np.mean(samples * samples))) > 0.008:
+        rms = float(np.sqrt(np.mean(samples * samples)))
+        self.last_rms = rms
+        # Adapt to steady ambient room/fan noise while staying sensitive to quiet speech.
+        speech_threshold = max(BASE_RMS_THRESHOLD, self.noise_floor * 2.5)
+        is_speech = rms > speech_threshold
+        if not is_speech and rms > 0.001:
+            alpha = 0.25 if rms < self.noise_floor else 0.05
+            self.noise_floor = max(0.004, min(0.04, (1 - alpha) * self.noise_floor + alpha * rms))
+        elif rms <= 0.001:
+            self.noise_floor = max(0.004, 0.9 * self.noise_floor + 0.1 * BASE_RMS_THRESHOLD)
+        self.speech_active = is_speech
+        if is_speech:
             self.voice_end = self.received
         self.changed.set()
+
+    @property
+    def mic_level(self) -> float:
+        return round(min(1.0, self.last_rms / 0.12), 3)
 
     def retire(self, through_seconds: float):
         # Keep one second of context before the last committed word. Audio that
@@ -74,11 +96,50 @@ class AudioBuffer:
         self.offset += cut
 
 
-def transcribe_voiced_window(transcriber, audio, offset: float, voice_end: float):
+def _expected_window(tracker: LiveRecitation) -> tuple[list[str], int]:
+    if isinstance(tracker, GuidedRecitation) and tracker.retry_index is not None:
+        ayah_end = tracker.ayah_ends[tracker.active_ayah]
+        start = max(tracker.ayah_start, tracker.retry_index - 9)
+        end = min(ayah_end, start + 14)
+        return [w.text for w in tracker.words[start:end]], tracker.retry_index - start
+    anchor = tracker.replay[0] if tracker.replay is not None else tracker.cursor
+    start = max(0, anchor - 4)
+    return [w.text for w in tracker.words[start:anchor + 10]], anchor - start
+
+
+def transcribe_voiced_window(
+    transcriber,
+    audio: np.ndarray,
+    offset: float,
+    voice_end: float,
+    *,
+    vad_checked: bool = False,
+    tracker: LiveRecitation | None = None,
+    stable_end: float = 0.0,
+    final: bool = False,
+):
     # Whisper can append plausible words to the end of a decoded phrase.
     # A token starting entirely in trailing silence cannot anchor a skip.
+    guided_fn = getattr(transcriber, "transcribe_guided_words", None)
+    if guided_fn is not None and tracker is not None:
+        expected_words, context_before = _expected_window(tracker)
+        words, _ = guided_fn(
+            audio, expected_words, context_before=context_before,
+            difficulty=getattr(tracker, "difficulty", DEFAULT_DIFFICULTY),
+            final=final, apply_vad=False if vad_checked else None,
+        )
+        return [replace(w, start=w.start + offset, end=w.end + offset)
+                for w in words if w.start + offset < voice_end]
+
+    if vad_checked:
+        try:
+            words = transcriber.transcribe_words(audio, apply_vad=False)
+        except TypeError:
+            words = transcriber.transcribe_words(audio)
+    else:
+        words = transcriber.transcribe_words(audio)
     return [replace(w, start=w.start + offset, end=w.end + offset)
-            for w in transcriber.transcribe_words(audio) if w.start + offset < voice_end]
+            for w in words if w.start + offset < voice_end]
 
 
 async def run_recognition(socket: WebSocket, buffer: AudioBuffer,
@@ -96,26 +157,47 @@ async def run_recognition(socket: WebSocket, buffer: AudioBuffer,
         if not buffer.stopped and buffer.received - analyzed < UPDATE_SAMPLES:
             continue
         if not buffer.stopped:
-            await asyncio.sleep(max(0, 0.5 - (time.perf_counter() - last_started)))
+            await asyncio.sleep(max(0, UPDATE_INTERVAL_SECONDS - (time.perf_counter() - last_started)))
         end = buffer.received
         # Silence doesn't cause transcription or missing-word judgments. Allow
         # a short trailing silence to stabilize the last spoken word first.
         has_speech = buffer.voice_end > buffer.offset and not (
             analyzed >= buffer.voice_end + SAMPLE_RATE and end > analyzed)
+        vad_active = buffer.speech_active and has_speech
         if end > analyzed and has_speech:
             offset = buffer.offset / SAMPLE_RATE
             audio = np.frombuffer(bytes(buffer.pcm), dtype="<i2").astype(np.float32) / 32768
-            final_audio, final_offset = audio, offset
-            final_voice_end = buffer.voice_end / SAMPLE_RATE
-            last_started = time.perf_counter()
-            absolute = await asyncio.to_thread(
-                transcribe_voiced_window, transcriber, audio, offset, final_voice_end)
-            last_inference_ms = round((time.perf_counter() - last_started) * 1000)
-            committed = stable.update(absolute, final=buffer.stopped and end == buffer.received)
-            if not buffer.discard_retry:
-                tracker.accept(committed)
-            buffer.retire(stable.end)
-        elif not has_speech:
+            # When the transcriber provides Silero VAD, reject background noise
+            # bursts and snap voice_end to actual speech end so pauses still flush.
+            speech_probe = getattr(transcriber, "speech_bounds", None)
+            bounds = await asyncio.to_thread(speech_probe, audio) if speech_probe is not None else (0.0, len(audio) / SAMPLE_RATE)
+            if bounds is None:
+                has_speech = False
+                vad_active = False
+            else:
+                speech_start_s, speech_end_s = bounds
+                if speech_probe is not None:
+                    buffer.voice_end = min(buffer.voice_end, int((offset + speech_end_s) * SAMPLE_RATE))
+                    trailing_silence_s = (len(audio) / SAMPLE_RATE) - speech_end_s
+                    vad_active = trailing_silence_s < 0.40
+                else:
+                    trailing_silence_s = 0.0
+                final_audio, final_offset = audio, offset
+                final_voice_end = buffer.voice_end / SAMPLE_RATE
+                pause_flush = (buffer.stopped and end == buffer.received) or (
+                    speech_probe is not None and trailing_silence_s >= 0.65
+                )
+                last_started = time.perf_counter()
+                absolute = await asyncio.to_thread(
+                    transcribe_voiced_window, transcriber, audio, offset, final_voice_end,
+                    vad_checked=speech_probe is not None,
+                    tracker=tracker, stable_end=stable.end, final=pause_flush)
+                last_inference_ms = round((time.perf_counter() - last_started) * 1000)
+                committed = stable.update(absolute, final=pause_flush)
+                if not buffer.discard_retry:
+                    tracker.accept(committed, final=pause_flush)
+                buffer.retire(stable.end)
+        if not has_speech:
             # A natural pause ends the spoken phrase, not the reference ayah.
             # Flush its last hypothesis before retiring silence, just as Stop
             # would; otherwise a final word seen only once could be lost.
@@ -130,6 +212,9 @@ async def run_recognition(socket: WebSocket, buffer: AudioBuffer,
             "type": "feedback", **tracker.snapshot(),
             "inference_ms": last_inference_ms,
             "audio_backlog_ms": round((buffer.received - end) / SAMPLE_RATE * 1000),
+            "mic_level": buffer.mic_level,
+            "vad_active": vad_active,
+            "tentative_words": [w.text for w in stable.previous],
             "device": getattr(transcriber, "device", "test"),
         })
         if buffer.discard_retry or (isinstance(tracker, GuidedRecitation) and tracker.segment_done):
@@ -144,7 +229,8 @@ async def run_recognition(socket: WebSocket, buffer: AudioBuffer,
                 # It may contain a word which an earlier partial decode omitted;
                 # silence retirement must not destroy the chance to recover it.
                 absolute = await asyncio.to_thread(
-                    transcribe_voiced_window, transcriber, final_audio, final_offset, final_voice_end)
+                    transcribe_voiced_window, transcriber, final_audio, final_offset, final_voice_end,
+                    tracker=tracker, stable_end=stable.end, final=True)
                 committed = stable.update(absolute, final=True)
                 tracker.accept(committed, final=True)
             return
@@ -280,14 +366,16 @@ async def recite_live(socket: WebSocket, db: Session = Depends(get_db),
         reference = corpus.get(start.surah, {})
         if start.from_ayah not in reference:
             raise ValueError("Unknown starting ayah")
-        if not hasattr(transcriber, "transcribe_words"):
+        if not (hasattr(transcriber, "transcribe_words") or hasattr(transcriber, "transcribe_guided_words")):
             raise ValueError("This backend does not support live speech recognition")
         window = {a: row["text"] for a, row in reference.items() if a >= start.from_ayah}
         if start.guided:
             vocabulary = None if start.difficulty == MAX_DIFFICULTY else {
                 word for verses in corpus.values() for row in verses.values() for word in row["words"]
             }
-            tracker = GuidedRecitation(window, difficulty=start.difficulty, vocabulary=vocabulary)
+            tracker = GuidedRecitation(
+                window, difficulty=start.difficulty, vocabulary=vocabulary, gate_mode=start.gate,
+            )
         else:
             tracker = LiveRecitation(window)
         # The client keeps its microphone off until the model has loaded.

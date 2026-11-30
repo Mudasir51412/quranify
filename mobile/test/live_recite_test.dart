@@ -434,6 +434,7 @@ void main() {
         'surah': 112,
         'from_ayah': 2,
         'guided': true,
+        'gate': 'word',
         'difficulty': 5,
       });
       expect(h.mic.config!.encoder, AudioEncoder.pcm16bits);
@@ -781,6 +782,38 @@ void main() {
       expect(h.mic.disposals, 1);
       expect(h.socket.closed, true);
       expect(tester.widget<FilledButton>(h.action).onPressed, isNotNull);
+    },
+  );
+
+  testWidgets(
+    'Live telemetry displays speech status, tentative heard text, and lag warning',
+    (tester) async {
+      final h = Harness();
+      await h.render(tester);
+      expect(find.byKey(const Key('live-gate-continuous')), findsNothing);
+      expect(find.byKey(const Key('live-gate-ayah')), findsNothing);
+      expect(find.byKey(const Key('live-gate-word')), findsNothing);
+      expect(find.text('Flow: '), findsNothing);
+      await h.start(tester);
+      expect(find.byKey(const Key('live-telemetry')), findsOneWidget);
+      expect(find.text('Mic ready'), findsOneWidget);
+
+      h.socket.event({
+        ...feedback(ayah: 1, scored: 0),
+        'mic_level': 0.5,
+        'vad_active': true,
+        'tentative_words': ['قُلْ'],
+        'audio_backlog_ms': 1500,
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('Hearing speech'), findsOneWidget);
+      expect(find.text('Hearing: قُلْ'), findsOneWidget);
+      expect(find.text('Lag 1.5s'), findsOneWidget);
+
+      await tester.tap(h.action);
+      await tester.pumpAndSettle();
+      h.socket.event(feedback(ayah: 1, session: 12));
+      await tester.pumpAndSettle();
     },
   );
 }

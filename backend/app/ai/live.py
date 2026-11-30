@@ -86,6 +86,8 @@ class StableWords:
                     new,
                     reliable=bool(old.reliable or new.reliable) if different_marks else new.reliable,
                     pronunciation_evidence=new.pronunciation_evidence and not different_marks,
+                    tajweed_errors=() if different_marks else new.tajweed_errors,
+                    verified_pronunciation=new.verified_pronunciation and not different_marks,
                     borderline=borderline,
                 )
             count += 1
@@ -151,6 +153,12 @@ class LiveRecitation:
                 self.states[index] = "unconfirmed"
                 self.uncertain.add(index)
             return
+        if heard.tajweed_errors:
+            self._mistake(index, "incorrect", "harakat")
+            self.mistakes[index]["pronunciation_evidence"] = True
+            self.mistakes[index]["harakat_errors"] = [dict(e) for e in heard.tajweed_errors]
+            self.uncertain.discard(index)
+            return
         errors, uncovered = (compare_word_harakat(
             self.words[index].text, heard.text, allow_pause=True)
             if heard.pronunciation_evidence else ([], 0))
@@ -163,7 +171,7 @@ class LiveRecitation:
         else:
             original = self.mistakes.get(index)
             # No vowel evidence cannot clear a previous vowel error.
-            if original and original["reason"] == "harakat" and (
+            if original and original["reason"] == "harakat" and not heard.verified_pronunciation and (
                 uncovered or not heard.pronunciation_evidence
             ):
                 self.uncertain.add(index)

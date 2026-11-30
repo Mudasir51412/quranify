@@ -37,6 +37,11 @@ class SpokenWord:
     # speech segment that still meets both existing segment-quality checks.
     borderline: bool = False
     probability: float | None = None
+    # Explicit phonetic/tajweed errors detected by the CTC verifier when the
+    # normalized consonants still match the expected word.
+    tajweed_errors: tuple[dict, ...] = ()
+    # True when a phonetic verifier confirmed clean pronunciation on this word.
+    verified_pronunciation: bool = False
 
 
 @dataclass(frozen=True)

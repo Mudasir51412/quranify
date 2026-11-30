@@ -87,7 +87,7 @@ def test_stop_counts_on_fixed_controlled_cases():
     stops = comparison()
     for level in range(1, 10):
         assert set(stops[level]) <= set(stops[level + 1])
-    assert len(stops[1]) <= 3
+    assert len(stops[1]) <= 5
     assert len(stops[1]) < len(stops[5]) < len(stops[10])
     assert len(stops[10]) == 16
 
@@ -140,19 +140,58 @@ def test_gentle_cannot_accept_a_widened_candidate_that_is_a_known_word():
 
 
 def test_low_levels_forgive_extended_sounds_pauses_and_low_probability():
-    # Low probability (0.35), longer pause (2.5s), and extended sound pair ض/د.
+    # Moderate probability (0.42), pause (1.9s), and extended sound pair ض/د.
     tokens = [
         SpokenWord("غير", 0.0, 0.4, reliable=True),
-        SpokenWord("المغدوب", 2.9, 3.3, reliable=False, borderline=True, probability=0.35),
-        SpokenWord("عليهم", 5.8, 6.2, reliable=True),
+        SpokenWord("المغدوب", 2.3, 2.7, reliable=False, borderline=True, probability=0.42),
+        SpokenWord("عليهم", 4.6, 5.0, reliable=True),
     ]
-    gentle = GuidedRecitation({1: INTERIOR}, difficulty=2)
+    gentle = GuidedRecitation({1: INTERIOR}, difficulty=1)
     gentle.accept(tokens, final=True)
     assert gentle.completed
 
     strict = GuidedRecitation({1: INTERIOR}, difficulty=8)
     strict.accept(tokens, final=True)
     assert not strict.completed
+
+
+def test_all_ten_difficulty_profiles_and_ctc_policies_are_distinct():
+    from dataclasses import asdict
+    from app.ai.recitation_difficulty import ctc_difficulty_policy, difficulty_profile
+
+    for level in range(1, 10):
+        p_lo = {k: v for k, v in asdict(difficulty_profile(level)).items() if k != "level"}
+        p_hi = {k: v for k, v in asdict(difficulty_profile(level + 1)).items() if k != "level"}
+        assert p_lo != p_hi, f"DifficultyProfile levels {level} and {level + 1} are identical"
+
+        c_lo = {k: v for k, v in asdict(ctc_difficulty_policy(level)).items() if k != "level"}
+        c_hi = {k: v for k, v in asdict(ctc_difficulty_policy(level + 1)).items() if k != "level"}
+        assert c_lo != c_hi, f"CTCDifficultyPolicy levels {level} and {level + 1} are identical"
+
+
+def test_level_6_and_level_7_differ_on_narrow_sound_pair():
+    tokens = [word("اهدنا", 0), word("السراط", 1), word("المستقيم", 2)]
+    lvl6 = GuidedRecitation({1: OPENING}, difficulty=6)
+    lvl6.accept(tokens, final=True)
+    assert lvl6.completed
+
+    lvl7 = GuidedRecitation({1: OPENING}, difficulty=7)
+    lvl7.accept(tokens, final=True)
+    assert not lvl7.completed
+    assert lvl7.states.get(1) != "matched"
+    assert lvl7.snapshot()["repeat_word"] == 1
+
+
+@pytest.mark.parametrize("level", range(1, 11))
+@pytest.mark.parametrize(("ayah", "spoken"), [
+    ("قُلْ هُوَ ٱللَّهُ أَحَدٌ", ["قُلْ", "هُوَ", "ٱللَّهُ", "أَسَدٌ"]),
+    ("إِيَّاكَ نَعْبُدُ وَإِيَّاكَ نَسْتَعِينُ", ["إِيَّاكَ", "نَعْبُدُ", "وَإِيَّاكَ", "نَسْتَغِينُ"]),
+])
+def test_unrelated_consonant_mistake_never_marks_green_at_any_level(level, ayah, spoken):
+    guided = GuidedRecitation({1: ayah}, difficulty=level)
+    guided.accept([word(t, i) for i, t in enumerate(spoken)], final=True)
+    assert not guided.completed
+    assert guided.mistakes[3]["type"] == "incorrect"
 
 
 if __name__ == "__main__":

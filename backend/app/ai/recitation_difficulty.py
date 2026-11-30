@@ -44,6 +44,7 @@ class DifficultyProfile:
     allow_edge_echo: bool
     allow_other_echo: bool
     allow_extended_sounds: bool
+    allow_sound_variation: bool
     min_sound_length: int
     fuzzy_ratio: float | None
     allow_short_vowel_split: bool
@@ -58,6 +59,20 @@ class DifficultyProfile:
     min_word_duration: float
 
 
+@dataclass(frozen=True)
+class CTCDifficultyPolicy:
+    """Per-level phonetic verification thresholds for the Tajweed CTC verifier (1..10)."""
+
+    level: int
+    reliable_prob: float
+    borderline_prob: float
+    error_reliable_prob: float
+    allow_single_vowel_slip: bool
+    check_severe_khafi: bool
+    check_all_khafi: bool
+    require_min_phoneme_prob: float
+
+
 def normalize_difficulty(value: int) -> int:
     """Validate an integer difficulty level in 1..10."""
     if isinstance(value, bool) or not isinstance(value, int) or not MIN_DIFFICULTY <= value <= MAX_DIFFICULTY:
@@ -65,45 +80,65 @@ def normalize_difficulty(value: int) -> int:
     return value
 
 
-def difficulty_profile(level: int = DEFAULT_DIFFICULTY) -> DifficultyProfile:
-    """Build the monotonic tolerance profile for a 1..10 difficulty level."""
-    lvl = normalize_difficulty(level)
-    if lvl <= 2:
-        min_prob, gap = 0.30, 3.0
-    elif lvl <= 4:
-        min_prob, gap = 0.38, 2.2
-    elif lvl <= 6:
-        min_prob, gap = 0.45, 1.6
-    elif lvl <= 9:
-        min_prob, gap = 0.50, 1.2
-    else:
-        min_prob, gap = 1.0, 1.2
+_BORDERLINE_PROBS = {
+    1: 0.40, 2: 0.43, 3: 0.46, 4: 0.49, 5: 0.52,
+    6: 0.56, 7: 0.60, 8: 0.64, 9: 0.68, 10: 1.0,
+}
+_ADJACENT_GAPS = {
+    1: 2.00, 2: 1.85, 3: 1.70, 4: 1.55, 5: 1.40,
+    6: 1.25, 7: 1.10, 8: 1.00, 9: 0.90, 10: 0.80,
+}
+_WORD_DURATIONS = {
+    1: 0.05, 2: 0.05, 3: 0.06, 4: 0.06, 5: 0.07,
+    6: 0.08, 7: 0.08, 8: 0.09, 9: 0.10, 10: 0.10,
+}
 
-    fuzzy_ratio = {1: 0.62, 2: 0.68, 3: 0.74}.get(lvl)
+
+def ctc_difficulty_policy(level: int = DEFAULT_DIFFICULTY) -> CTCDifficultyPolicy:
+    """Build monotonic per-level phonetic tolerances interpolated from old 4..10."""
+    lvl = normalize_difficulty(level)
+    reliable_prob = round(0.50 + 0.30 * (lvl - 1) / 9, 2)
+    borderline_prob = reliable_prob if lvl == MAX_DIFFICULTY else round(0.30 + 0.30 * (lvl - 1) / 8, 2)
+    return CTCDifficultyPolicy(
+        level=lvl,
+        reliable_prob=reliable_prob,
+        borderline_prob=borderline_prob,
+        error_reliable_prob=0.38,
+        allow_single_vowel_slip=False,
+        check_severe_khafi=lvl >= 9,
+        check_all_khafi=lvl == MAX_DIFFICULTY,
+        require_min_phoneme_prob=0.35 if lvl >= 8 else (0.25 if lvl >= 6 else 0.0),
+    )
+
+
+def difficulty_profile(level: int = DEFAULT_DIFFICULTY) -> DifficultyProfile:
+    """Build the monotonic tolerance profile for 1..10 (old 4 as baseline 1, 10 as max)."""
+    lvl = normalize_difficulty(level)
     return DifficultyProfile(
         level=lvl,
         allow_soft_match=lvl <= 9,
         allow_borderline_exact=lvl <= 9,
-        single_anchor_unique_exact=lvl <= 5,
-        allow_isolated_unique_ayah_exact=lvl <= 4,
-        allow_borderline_variant=lvl <= 5,
-        allow_borderline_single_anchor=lvl <= 3,
-        allow_echo=lvl <= 5,
-        allow_edge_echo=lvl <= 4,
-        allow_other_echo=lvl <= 2,
-        allow_extended_sounds=lvl <= 4,
-        min_sound_length=3 if lvl <= 5 else 4,
-        fuzzy_ratio=fuzzy_ratio,
-        allow_short_vowel_split=lvl <= 4,
-        allow_handoff=lvl <= 4,
-        split_both_weak=lvl <= 4,
-        single_anchor_join=lvl <= 5,
-        single_anchor_split=lvl <= 4,
-        immediate_retry=lvl <= 5,
+        single_anchor_unique_exact=lvl <= 3,
+        allow_isolated_unique_ayah_exact=lvl <= 1,
+        allow_borderline_variant=lvl <= 3,
+        allow_borderline_single_anchor=False,
+        allow_echo=lvl <= 3,
+        allow_edge_echo=lvl <= 2,
+        allow_other_echo=False,
+        allow_extended_sounds=lvl <= 2,
+        allow_sound_variation=lvl <= 6,
+        min_sound_length=3 if lvl <= 3 else 4,
+        fuzzy_ratio=None,
+        allow_short_vowel_split=lvl <= 1,
+        allow_handoff=lvl <= 2,
+        split_both_weak=lvl <= 1,
+        single_anchor_join=lvl <= 3,
+        single_anchor_split=lvl <= 1,
+        immediate_retry=lvl <= 3,
         allow_variation_retry=lvl <= 8,
-        min_borderline_prob=min_prob,
-        max_adjacent_gap=gap,
-        min_word_duration=0.05 if lvl <= 4 else 0.08,
+        min_borderline_prob=_BORDERLINE_PROBS[lvl],
+        max_adjacent_gap=_ADJACENT_GAPS[lvl],
+        min_word_duration=_WORD_DURATIONS[lvl],
     )
 
 

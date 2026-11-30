@@ -39,12 +39,30 @@ def get_transcriber() -> Transcriber:
         from ..config import settings
         from ..services.transcriber import WhisperTranscriber
         optimized = Path(settings.optimized_model_dir) / "model.bin"
-        if settings.inference_engine == "faster-whisper" or (
+        ctc_ready = (Path(settings.ctc_model_dir) / ".ready").is_file() and (
+            Path(settings.ctc_model_dir) / "onnx" / "model-int8.onnx"
+        ).is_file()
+        whisper_ready = settings.inference_engine in {"faster-whisper", "hybrid"} or (
             settings.inference_engine == "auto" and optimized.is_file()
             and (optimized.parent / ".ready").is_file()
-        ):
+        )
+        if settings.inference_engine == "ctc" and ctc_ready:
+            from ..services.tajweed_ctc import TajweedCTCVerifier
+            _transcriber = TajweedCTCVerifier(settings.ctc_model_dir)
+        elif whisper_ready:
             from ..services.fast_transcriber import FasterWhisperTranscriber
-            _transcriber = FasterWhisperTranscriber(settings.optimized_model_dir, settings.inference_device)
+            whisper = FasterWhisperTranscriber(
+                settings.optimized_model_dir,
+                settings.inference_device,
+                compute_type=settings.compute_type,
+                use_vad=settings.live_vad,
+            )
+            if settings.inference_engine in {"hybrid", "auto"} and ctc_ready:
+                from ..services.hybrid_transcriber import HybridTranscriber
+                from ..services.tajweed_ctc import TajweedCTCVerifier
+                _transcriber = HybridTranscriber(whisper, TajweedCTCVerifier(settings.ctc_model_dir))
+            else:
+                _transcriber = whisper
         else:
             _transcriber = WhisperTranscriber(settings.model_id, settings.inference_device)
     return _transcriber

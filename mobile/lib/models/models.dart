@@ -9,8 +9,8 @@ abstract final class RecitationDifficulty {
   static int clamp(int level) => level.clamp(minLevel, maxLevel);
 
   static String tierName(int level) => switch (clamp(level)) {
-        <= 2 => 'Very Gentle',
-        <= 4 => 'Gentle',
+        <= 2 => 'Gentle',
+        <= 4 => 'Moderate',
         <= 6 => 'Balanced',
         <= 8 => 'Focused',
         <= 9 => 'Strict',
@@ -22,16 +22,16 @@ abstract final class RecitationDifficulty {
 
   static String description(int level) => switch (clamp(level)) {
         <= 2 =>
-          'Maximum forgiveness for hesitations, pauses, and beginner slips.',
+          'Forgives common letter/echo variations, splits, and pauses while catching wrong vowels.',
         <= 4 =>
-          'Forgives common letter/vowel variations, echoes, splits, and pauses.',
+          'Allows minor letter/vowel-length variations with strong context and repeat checks.',
         <= 6 =>
-          'Balanced: catches wrong or skipped words while forgiving minor slips.',
+          'Balanced: catches wrong or skipped words while forgiving narrow sound/length slips.',
         <= 8 =>
-          'Requires steady pacing and near-exact words with repeat checks.',
+          'Requires steady pacing and exact consonants with repeat checks.',
         <= 9 =>
           'Near-exact recitation; only minor low-confidence exact words pass.',
-        _ => 'Strictest mode: exact word recognition only.',
+        _ => 'Strictest mode: exact pronunciation and tajweed only.',
       };
 
   static int fromStored(Object? value) {
