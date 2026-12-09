@@ -67,6 +67,7 @@ app.include_router(complete.router)
 @app.get("/health")
 def health():
     return {"status": "ok", "service": "quranify-api", "version": "0.1.0",
+            "recitation_trace": settings.recitation_trace,
             "inference": getattr(app.state, "inference", {"status": "not_warmed"})}
 
 

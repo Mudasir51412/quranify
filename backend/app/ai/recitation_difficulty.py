@@ -13,6 +13,8 @@ class RecognitionVariant(StrEnum):
     VOWEL = "vowel"
     VOWEL_ECHO = "vowel_echo"
     SOUND = "sound"
+    WEAK_AYN = "weak_ayn"
+    CONTEXTUAL_SOUND = "contextual_sound"
     ECHO = "echo"
     DOUBLE_VOWEL_ECHO = "double_vowel_echo"
     EDGE_OR_SHORT_ECHO = "edge_or_short_echo"
@@ -27,6 +29,9 @@ _EXTENDED_SOUND_PAIRS = _SOUND_PAIRS | {
     frozenset(pair) for pair in ("ضد", "ذد", "ظز", "غخ", "ةه", "شس")
 }
 _SPELLING_PAIRS = {frozenset(pair) for pair in ("ىي", "ؤو", "ئي")}
+_GENTLE_SOUND_PAIRS = _EXTENDED_SOUND_PAIRS | {
+    frozenset(pair) for pair in ("ضز", "ضذ")
+}
 
 
 @dataclass(frozen=True)
@@ -67,9 +72,7 @@ class CTCDifficultyPolicy:
     reliable_prob: float
     borderline_prob: float
     error_reliable_prob: float
-    allow_single_vowel_slip: bool
-    check_severe_khafi: bool
-    check_all_khafi: bool
+    allowed_vowel_slips: int | None
     require_min_phoneme_prob: float
 
 
@@ -104,9 +107,7 @@ def ctc_difficulty_policy(level: int = DEFAULT_DIFFICULTY) -> CTCDifficultyPolic
         reliable_prob=reliable_prob,
         borderline_prob=borderline_prob,
         error_reliable_prob=0.38,
-        allow_single_vowel_slip=False,
-        check_severe_khafi=lvl >= 9,
-        check_all_khafi=lvl == MAX_DIFFICULTY,
+        allowed_vowel_slips=None if lvl <= 2 else int(lvl == 3),
         require_min_phoneme_prob=0.35 if lvl >= 8 else (0.25 if lvl >= 6 else 0.0),
     )
 
@@ -148,6 +149,8 @@ def recognition_variant(
     *,
     short_split: bool = False,
     extended_sounds: bool = False,
+    weak_ayn: bool = False,
+    gentle_level: int | None = None,
     fuzzy_ratio: float | None = None,
 ) -> RecognitionVariant | None:
     """Classify a sound, vowel, repeated letter, or bounded fuzzy near-match."""
@@ -156,6 +159,9 @@ def recognition_variant(
     copies = len(heard) - len(expected)
     i = next((idx for idx, (a, b) in enumerate(zip(expected, heard)) if a != b),
              min(len(expected), len(heard)))
+    if weak_ayn and len(expected) >= 4 and 0 < i < len(expected) - 1 and expected[i] == "ع":
+        if heard[i:] == expected[i + 1:] or heard[i:] == "ا" + expected[i + 1:]:
+            return RecognitionVariant.WEAK_AYN
     sound_pairs = _EXTENDED_SOUND_PAIRS if extended_sounds else _SOUND_PAIRS
     if copies == 0 and len(expected) >= 3 and expected[i + 1:] == heard[i + 1:]:
         pair = frozenset((expected[i], heard[i]))
@@ -163,6 +169,19 @@ def recognition_variant(
             return RecognitionVariant.SOUND
         if pair in _SPELLING_PAIRS:
             return RecognitionVariant.VOWEL
+    if gentle_level in (1, 2):
+        ref_stem, heard_stem = expected, heard
+        if expected.startswith("ال") and len(expected) >= 5:
+            ref_stem = expected[2:]
+            heard_stem = heard.removeprefix("ال")
+        if (len(heard_stem) == len(ref_stem) + 1
+                and heard_stem[-1] in VOWEL_LETTERS and ref_stem[-1] not in VOWEL_LETTERS):
+            heard_stem = heard_stem[:-1]
+        if len(ref_stem) == len(heard_stem) and len(ref_stem) >= 3:
+            changes = [frozenset((a, b)) for a, b in zip(ref_stem, heard_stem) if a != b]
+            limit = 2 if gentle_level == 1 and len(ref_stem) >= 4 else 1
+            if 0 < len(changes) <= limit and all(change in _GENTLE_SOUND_PAIRS for change in changes):
+                return RecognitionVariant.CONTEXTUAL_SOUND
     if (len(expected) >= 2 and copies in (1, 2) and i >= 1
             and heard[i:i + copies] == expected[i - 1] * copies
             and heard[i + copies:] == expected[i:]):

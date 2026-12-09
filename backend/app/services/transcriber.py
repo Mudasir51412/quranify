@@ -42,6 +42,10 @@ class SpokenWord:
     tajweed_errors: tuple[dict, ...] = ()
     # True when a phonetic verifier confirmed clean pronunciation on this word.
     verified_pronunciation: bool = False
+    # Reference position suggested by CTC for a decoded lexical mismatch.
+    aligned_reference: str | None = None
+    # An immediately adjacent reference word was verified in the same CTC span.
+    aligned_context: bool = False
 
 
 @dataclass(frozen=True)

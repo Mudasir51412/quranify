@@ -1,11 +1,13 @@
 """Fast CPU/ONNX Quran phonetic CTC verifier using Apache-2.0 HisnLabs/tajweed-v2."""
 from __future__ import annotations
 
+from dataclasses import replace
 from difflib import SequenceMatcher
 from functools import lru_cache
 import importlib.util
 import json
 from pathlib import Path
+import re
 import threading
 
 import Levenshtein
@@ -19,7 +21,22 @@ from .transcriber import SpokenWord
 LEAD_SAMPLES = int(16000 * 0.4)
 
 _HARAKAT_NAMES = {"\u064E": "fatha", "\u064F": "damma", "\u0650": "kasra"}
-_SEVERE_KHAFI_RULES = {"qalqalah", "idgham", "ikhfa", "iqlab"}
+_FINAL_VOWEL_ECHO = re.compile(r"(?:َا+|ُۥ+|ِۦ+)$")
+_SUN_LETTERS = "تثدذرزسشصضطظلن"
+_SUN_ONSET_VARIANTS = {"ص": "س", "ض": "دظ"}
+_GENTLE_ONSET_ECHO = {
+    "ص": re.compile(r"^(ءَ)?(?:سص|صس)"),
+    "ض": re.compile(r"^(ءَ)?(?:د[دتظ]?ض|تض|ظض|ض[دظ])"),
+}
+_CONNECTED_RULES = {"idgham", "ikhfa", "iqlab"}
+_MADD_TAGS = {
+    "NORMAL_MADD": "NormalMaddRule",
+    "LAZIM_MADD": "LazemMaddRule",
+    "MONFASEL_MADD": "MonfaselMaddRule",
+    "MOTTASEL_MADD": "MottaselMaddRule",
+    "LEEN_MADD": "LeenMaddRule",
+    "AARED_MADD": "AaredMaddRule",
+}
 
 _QPS_TO_ARABIC = str.maketrans({
     "ۥ": "و",
@@ -106,8 +123,15 @@ def _arabic_for_guided(word_text: str, exp_qps: str, heard_qps: str) -> str:
     if not got:
         return ""
     exp_clean = _qps_consonants(exp_qps)
-    if _word_key(word_text).startswith("ال") and not exp_clean.startswith("ا") and not got.startswith("ا"):
-        return "ا" + got
+    expected = _word_key(word_text)
+    if expected.startswith("ال") and len(expected) > 2:
+        initial = expected[2]
+        if initial in _SUN_LETTERS and exp_clean.removeprefix("ا").startswith(initial):
+            stem = got.removeprefix("ا")
+            if stem and stem[0] in initial + _SUN_ONSET_VARIANTS.get(initial, ""):
+                return "ال" + stem
+        if not exp_clean.startswith("ا") and not got.startswith("ا"):
+            return "ا" + got
     return got
 
 
@@ -177,6 +201,60 @@ def _note_to_error(note: dict, exp_qps: str) -> dict:
     }
 
 
+def _is_madd_rule(rule: str) -> bool:
+    return rule.endswith("MaddRule") or rule in {"BadalMadd", "LeenHamzaMadd"}
+
+
+def _lexical_heard_qps(ref, verdicts, boundaries, heard: str, index: int) -> str:
+    """Keep supported stretching and connected-rule slips out of word identity."""
+    a, z = ref.spans[index]
+    start, end = boundaries[a], boundaries[z]
+    raw = heard[start:end]
+    adjusted = raw
+    for note in verdicts[index]["notes"]:
+        pos = note.get("pos")
+        if (note.get("heard") == 0 and _is_madd_rule(note["rule"])
+                and isinstance(pos, int) and a <= pos < z):
+            unit = next((u for u in ref.units if u.s == pos and u.rule == note["rule"]), None)
+            if unit is not None and boundaries[unit.s] == boundaries[unit.e]:
+                offset = boundaries[unit.s] - start
+                adjusted = raw[:offset] + ref.phonemes[unit.s:unit.e] + raw[offset:]
+                break
+    if index and adjusted.startswith("ن") and any(
+            note["rule"] == "idgham" and note.get("pos") == a
+            for note in verdicts[index - 1]["notes"]):
+        adjusted = adjusted[1:]
+    if _qps_consonants(adjusted) == _qps_consonants(ref.phonemes[a:z]):
+        return adjusted
+    return raw
+
+
+def _pronunciation_note_level(note: dict, *, at_stop: bool) -> int:
+    """First difficulty that reports a supported rule-engine observation."""
+    rule = note["rule"]
+    heard = note.get("heard")
+    expected = note.get("expected")
+    if rule == "shadda":
+        return 2
+    if _is_madd_rule(rule) and isinstance(heard, int):
+        allowed = [expected] if isinstance(expected, int) else expected
+        if allowed:
+            nearest = min(allowed, key=lambda count: abs(count - heard))
+            difference = abs(nearest - heard)
+            if heard == 0 or (difference >= 2 and (heard * 2 <= nearest or heard >= nearest * 2)):
+                return 5
+            return 9 if difference >= 2 else 10
+    if rule == "qalqalah" and at_stop:
+        return 6
+    if rule == "ghunnah":
+        return 7
+    if rule in _CONNECTED_RULES and (rule != "ikhfa" or heard == 0):
+        return 8
+    if rule in {"ikhfa", "idgham_ghunnah"}:
+        return 9
+    return 10
+
+
 def _soft_phonetic_similarity(expected_qps: str, heard_qps: str, difficulty: int) -> float:
     """Compute accent-tolerant phonetic similarity between expected and heard QPS."""
     exp = _qps_to_arabic(expected_qps)
@@ -198,6 +276,47 @@ def _soft_phonetic_similarity(expected_qps: str, heard_qps: str, difficulty: int
 @lru_cache(maxsize=256)
 def _cached_expected(imam_mod, words: tuple[str, ...]):
     return imam_mod.expected(list(words), riwaya="hafs")
+
+
+@lru_cache(maxsize=256)
+def _tagged_expected(imam_mod, words: tuple[str, ...]):
+    ref = _cached_expected(imam_mod, words)
+    # quran-transcript 0.7 stores these rules on phonetic spans. The bundled
+    # imam reads older per-letter tags, so carry over the missing units.
+    script = imam_mod.quran_phonetizer(" ".join(words), imam_mod.default_moshaf(), remove_spaces=True)
+    tags = getattr(script.mappings, "ph_to_taj_rule_metas", ())
+    for spans in tags:
+        for tag in spans:
+            start, end = tag.pivot
+            if not (0 <= start < end <= len(ref.phonemes)):
+                continue
+            name = tag.rule_type.name
+            sounds = ref.phonemes[start:end]
+            if name == "QALQALAH" and "ڇ" in sounds:
+                start += sounds.index("ڇ")
+                unit = imam_mod.Unit(start, start + 1, "qalqalah", 0, char="ڇ")
+            elif name in _MADD_TAGS:
+                rule = _MADD_TAGS[name]
+                char = next((c for c in sounds if c in imam_mod.LONG), None)
+                if char is None and name != "LEEN_MADD":
+                    continue
+                char = char or sounds[0]
+                start += sounds.index(char)
+                end = start + len(ref.phonemes[start:end]) - len(ref.phonemes[start:end].lstrip(char))
+                unit = imam_mod.Unit(
+                    start, end, "madd", 0, golden=end - start + (name == "LEEN_MADD"),
+                    allowed=imam_mod.MADD[rule][0], rule=rule, char=char,
+                )
+            else:
+                continue
+            for index, (start, end) in enumerate(ref.spans):
+                if start <= unit.s < end:
+                    unit.word = index
+                    if unit not in ref.units:
+                        ref.units.append(unit)
+                    break
+    ref.units.sort(key=lambda unit: unit.s)
+    return ref
 
 
 class TajweedCTCVerifier:
@@ -305,6 +424,8 @@ class TajweedCTCVerifier:
         context_before: int = 0,
         difficulty: int = 5,
         final: bool = False,
+        diagnostics: dict | None = None,
+        retry_target: int | None = None,
     ) -> list[SpokenWord] | None:
         """Align a live audio buffer against expected_words (with optional context_before words).
 
@@ -315,27 +436,50 @@ class TajweedCTCVerifier:
         if not expected_words:
             return None
         heard, probs, times = self.hear(audio)
+        if diagnostics is not None:
+            diagnostics.update(heard_phonemes=heard, phoneme_scores=probs, phoneme_times=times)
         if not heard:
             return []
         window = tuple(expected_words[:14])
         max_start = max(0, min(context_before, len(window) - 1))
         # Find the contiguous subspan (s, k) that best explains what was heard.
-        best_dist, _, best_s, best_k = min(
-            ((
-                Levenshtein.distance(_cached_expected(self._imam, window[s:k]).phonemes, heard),
-                -(k - s),
-                s,
-                k,
-            )
-             for s in range(0, max_start + 1)
-             for k in range(s + 1, min(len(window), s + 10) + 1)),
-        )
-        span_words = window[best_s:best_k]
-        ref = _cached_expected(self._imam, span_words)
-        norm_dist = best_dist / max(len(ref.phonemes), len(heard), 1)
-        if norm_dist > 0.45:
+        spans = [
+            (s, k, _cached_expected(self._imam, window[s:k]).phonemes)
+            for s in range(max_start + 1)
+            for k in range(s + 1, min(len(window), s + 10) + 1)
+            if retry_target is None or not final or s <= retry_target < k
+        ]
+        if not spans:
             return None
-
+        best_s, best_k, expected = min(
+            spans, key=lambda span: (Levenshtein.distance(span[2], heard), span[0] - span[1], span[0]),
+        )
+        norm_dist = Levenshtein.distance(expected, heard) / max(len(expected), len(heard), 1)
+        if difficulty <= 2 and norm_dist > 0.45:
+            # Length and gemination can account for many raw edits. Retry the
+            # alignment on the letter sequence while still grading each word.
+            heard_letters = _qps_consonants(heard)
+            best_s, best_k, expected = min(
+                spans, key=lambda span: (
+                    Levenshtein.distance(_qps_consonants(span[2]), heard_letters),
+                    Levenshtein.distance(span[2], heard), span[0] - span[1], span[0],
+                ),
+            )
+            expected_letters = _qps_consonants(expected)
+            if Levenshtein.distance(expected_letters, heard_letters) / max(
+                    len(expected_letters), len(heard_letters), 1) <= 0.25:
+                norm_dist = Levenshtein.distance(expected, heard) / max(len(expected), len(heard), 1)
+                if diagnostics is not None:
+                    diagnostics["alignment"] = "length_insensitive"
+            else:
+                best_s = best_k = 0
+        span_words = window[best_s:best_k]
+        if diagnostics is not None:
+            diagnostics.update(expected_phonemes=expected, aligned_words=list(span_words),
+                               normalized_distance=norm_dist)
+        if not span_words or (difficulty > 2 and norm_dist > 0.45):
+            return None
+        ref = _tagged_expected(self._imam, span_words)
         policy = ctc_difficulty_policy(difficulty)
         verdicts = self._imam.listen(
             ref, heard, heard_probs=probs, min_prob=0.30, min_prob_jali=0.0,
@@ -344,6 +488,8 @@ class TajweedCTCVerifier:
         boundaries = self._imam._boundaries(ref.phonemes, heard)
         duration = len(audio) / 16000.0
         result: list[SpokenWord] = []
+        lexical_positions: list[tuple[int, int]] = []
+        verified_positions: set[int] = set()
         for idx, word_text in enumerate(span_words):
             a, z = ref.spans[idx]
             ha, hz = boundaries[a], boundaries[z]
@@ -352,7 +498,8 @@ class TajweedCTCVerifier:
             w_probs = probs[ha:hz]
             mean_p = float(sum(w_probs) / len(w_probs)) if w_probs else 0.5
             min_p = float(min(w_probs)) if w_probs else mean_p
-            notes = verdicts[idx]["notes"]
+            verdict = verdicts[idx]
+            notes = verdict["notes"]
             jali = [n for n in notes if n["severity"] == "jali"]
 
             # Omitted word: do not emit so LiveRecitation/GuidedRecitation flags it skipped once anchored.
@@ -360,7 +507,19 @@ class TajweedCTCVerifier:
                 continue
 
             exp_qps = ref.phonemes[a:z]
-            heard_qps = heard[ha:hz]
+            heard_qps = _lexical_heard_qps(ref, verdicts, boundaries, heard, idx)
+            if policy.level == 1:
+                onset = exp_qps.removeprefix("ءَ")
+                if len(onset) >= 2 and onset[0] == onset[1] and onset[0] in _GENTLE_ONSET_ECHO:
+                    heard_qps = _GENTLE_ONSET_ECHO[onset[0]].sub(r"\1" + onset[:2], heard_qps, count=1)
+            at_stop = verdict.get("stop", False) or idx == len(span_words) - 1
+            final_vowel_echo = _FINAL_VOWEL_ECHO.search(heard_qps) if at_stop else None
+            if final_vowel_echo:
+                short_ending = heard_qps[:final_vowel_echo.start() + 1]
+                if _qps_consonants(short_ending) == _qps_consonants(exp_qps):
+                    heard_qps = short_ending
+                else:
+                    final_vowel_echo = None
             vowel_errors, other_core_errors = _core_mismatch_errors(
                 exp_qps, heard_qps, self._imam.strip_len,
             )
@@ -368,93 +527,50 @@ class TajweedCTCVerifier:
             # Unfinished word right at the trailing edge of a non-final streaming buffer:
             # wait for the speaker to finish the word before judging it.
             trailing_partial = (not final) and (idx == len(span_words) - 1) and (hz >= len(heard) - 1)
-            if trailing_partial and (jali or vowel_errors or other_core_errors):
-                continue
-
             exp_clean = _qps_consonants(exp_qps)
             got_clean = _qps_consonants(heard_qps)
-            if exp_clean != got_clean or other_core_errors or any(
-                n["rule"] in {"letter", "dropped", "added"} for n in jali
-            ):
+            if exp_clean != got_clean or other_core_errors:
                 got_arabic = _arabic_for_guided(word_text, exp_qps, heard_qps) or "؟"
                 if got_arabic != _word_key(word_text):
+                    if trailing_partial:
+                        continue
+                    lexical_positions.append((idx, len(result)))
                     result.append(SpokenWord(
                         got_arabic, t_start, t_end,
                         reliable=mean_p >= policy.error_reliable_prob,
                         borderline=0.20 <= mean_p < policy.error_reliable_prob,
                         pronunciation_evidence=False,
                         probability=mean_p,
+                        aligned_reference=word_text,
                     ))
                     continue
-
-            structural_jali = [
-                n for n in jali
-                if n["rule"] == "shadda" or n["rule"].endswith("MaddRule")
-                or n["rule"] in {"BadalMadd", "LeenHamzaMadd"}
-            ]
-            if structural_jali or other_core_errors:
-                errs = tuple(
-                    [_note_to_error(n, exp_qps) for n in structural_jali] + other_core_errors
-                )
-                result.append(SpokenWord(
-                    word_text, t_start, t_end,
-                    reliable=mean_p >= policy.error_reliable_prob,
-                    borderline=False,
-                    pronunciation_evidence=True,
-                    tajweed_errors=errs,
-                    probability=mean_p,
-                ))
-                continue
 
             jali_vowels = [_note_to_error(n, exp_qps) for n in jali if n["rule"] == "vowel"]
-            all_vowel_errors = vowel_errors or jali_vowels
-            if all_vowel_errors:
-                if policy.allow_single_vowel_slip and len(all_vowel_errors) == 1:
-                    result.append(SpokenWord(
-                        word_text, t_start, t_end,
-                        reliable=False,
-                        borderline=mean_p >= policy.borderline_prob,
-                        pronunciation_evidence=False,
-                        probability=mean_p,
-                    ))
-                else:
-                    result.append(SpokenWord(
-                        word_text, t_start, t_end,
-                        reliable=mean_p >= policy.error_reliable_prob,
-                        borderline=False,
-                        pronunciation_evidence=True,
-                        tajweed_errors=tuple(all_vowel_errors),
-                        probability=mean_p,
-                    ))
-                continue
-
-            khafi_notes = [n for n in notes if n["severity"] == "khafi"]
-            if policy.check_all_khafi and khafi_notes and mean_p >= 0.55:
+            vowels = vowel_errors or jali_vowels
+            rule_notes = [
+                note for note in notes
+                if (note["severity"] == "khafi" or note["rule"] == "shadda"
+                    or _is_madd_rule(note["rule"]))
+                and policy.level >= _pronunciation_note_level(note, at_stop=at_stop)
+            ]
+            errors = other_core_errors + [_note_to_error(n, exp_qps) for n in rule_notes]
+            if final_vowel_echo and policy.level >= 5:
+                errors.append({"letter": _qps_consonants(exp_qps)[-1:],
+                               "expected_vowel": "madd_added:short ending",
+                               "heard_vowel": final_vowel_echo[0][0]})
+            if policy.allowed_vowel_slips is not None and len(vowels) > policy.allowed_vowel_slips:
+                errors += vowels
+            if errors:
+                if trailing_partial:
+                    continue
                 result.append(SpokenWord(
                     word_text, t_start, t_end,
-                    reliable=True,
-                    borderline=False,
+                    reliable=mean_p >= (0.55 if rule_notes else policy.error_reliable_prob),
                     pronunciation_evidence=True,
-                    tajweed_errors=tuple(_note_to_error(n, exp_qps) for n in khafi_notes),
+                    tajweed_errors=tuple(errors),
                     probability=mean_p,
                 ))
                 continue
-            if policy.check_severe_khafi and not policy.check_all_khafi and mean_p >= 0.65:
-                severe = [
-                    n for n in khafi_notes
-                    if n["rule"] in _SEVERE_KHAFI_RULES or n["rule"].endswith("MaddRule")
-                    or n["rule"] == "BadalMadd"
-                ]
-                if severe:
-                    result.append(SpokenWord(
-                        word_text, t_start, t_end,
-                        reliable=True,
-                        borderline=False,
-                        pronunciation_evidence=True,
-                        tajweed_errors=tuple(_note_to_error(n, exp_qps) for n in severe),
-                        probability=mean_p,
-                    ))
-                    continue
 
             is_reliable = mean_p >= policy.reliable_prob and min_p >= policy.require_min_phoneme_prob
             is_borderline = (not is_reliable) and (policy.borderline_prob <= mean_p < policy.reliable_prob)
@@ -466,4 +582,10 @@ class TajweedCTCVerifier:
                 verified_pronunciation=is_reliable,
                 probability=mean_p,
             ))
+            if is_reliable:
+                verified_positions.add(idx)
+        if policy.level <= 2:
+            for position, index in lexical_positions:
+                if position - 1 in verified_positions or position + 1 in verified_positions:
+                    result[index] = replace(result[index], aligned_context=True)
         return result

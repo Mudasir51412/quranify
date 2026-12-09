@@ -1,9 +1,7 @@
 # Quranify — AI Quran Tutor (MVP, built from scratch)
 
 Streams a selected Quran passage for live word feedback in Normal and Hifz
-modes. Built from the Quranify final report (Faizan Ahmed &
-Hafiz Talal Zeb Abbasi, COMSATS) — see `MVP-Build-Plan.md` for scope
-and for every tech change from the report, with reasons.
+modes.
 
 ## Recite and Hifz
 

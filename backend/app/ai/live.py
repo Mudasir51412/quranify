@@ -10,6 +10,7 @@ from itertools import groupby
 
 from .harakat import compare_word_harakat
 from .normalization import fix_whisper
+from .recitation_difficulty import recognition_variant
 from .reference import spoken_words
 from ..services.transcriber import SpokenWord
 
@@ -48,36 +49,63 @@ def _joined_negation(expected: str, following: str) -> str | None:
 class StableWords:
     """Local agreement on two successive, overlapping timestamped hypotheses."""
 
-    def __init__(self):
+    def __init__(self, *, gentle_vocabulary=None, gentle_level=1):
         self.previous: list[SpokenWord] = []
         self.committed: list[SpokenWord] = []
         self.end = 0.0
+        self.gentle_vocabulary = gentle_vocabulary
+        self.gentle_level = gentle_level
 
     def _uncommitted(self, words: list[SpokenWord]) -> list[SpokenWord]:
         result = []
         for word in words:
-            if word.end <= self.end + 0.04 or not _word_key(word.text):
+            key = _word_key(word.text)
+            if word.end <= self.end + 0.04 or not key:
                 continue
             # Retimestamping an old word must not count it twice. However,
             # the next *different* word may start slightly before the previous
             # end after a rolling-window realignment; do not discard it.
             already_heard = any(
-                _word_key(old.text) == _word_key(word.text)
+                _word_key(old.text) == key
                 and (abs(old.start - word.start) < 0.04 or (
                     word.start < old.end - 0.06 and abs(old.start - word.start) < 0.4))
                 for old in self.committed[-24:])
+            if not already_heard and len(key) >= 3:
+                # Whisper may render the end of a word that CTC already
+                # verified as a new token without its definite article.
+                already_heard = any(
+                    old.verified_pronunciation and _word_key(old.text) == "ال" + key
+                    and min(old.end, word.end) - max(old.start, word.start)
+                    >= 0.65 * (word.end - word.start) > 0
+                    for old in self.committed[-24:]
+                )
             if not already_heard:
                 result.append(word)
         return result
 
-    def update(self, words: list[SpokenWord], *, final: bool = False) -> list[SpokenWord]:
+    def update(self, words: list[SpokenWord], *, final: bool = False,
+               expected_word: str | None = None) -> list[SpokenWord]:
         current = self._uncommitted(words)
         previous = self._uncommitted(self.previous)
         count = 0
         for old, new in zip(previous, current):
             if _word_key(old.text) != _word_key(new.text) or abs(old.start - new.start) > 0.4:
                 break
+            expected = _word_key(new.aligned_reference) if new.aligned_reference else None
+            key = _word_key(new.text)
+            if (not final and self.gentle_vocabulary is not None and expected == expected_word and expected
+                    and key != expected
+                    and key not in self.gentle_vocabulary
+                    and recognition_variant(expected, key, extended_sounds=True,
+                                            weak_ayn=new.aligned_context,
+                                            gentle_level=self.gentle_level if new.aligned_context else None) is None):
+                # Keep a plausible decoder artifact provisional while more
+                # speech can correct its alignment at the same timestamps.
+                break
             different_marks = old.text.strip() != new.text.strip()
+            if new.tajweed_errors and (
+                    different_marks or not old.reliable or old.tajweed_errors != new.tajweed_errors):
+                break
             borderline = bool(new.borderline and (old.reliable or old.borderline))
             if different_marks or borderline != new.borderline:
                 # The spelling agrees. Token confidence can vary with the

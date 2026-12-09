@@ -1,5 +1,6 @@
 """Ayah-scoped live recognition and explicitly selected word retries."""
 from dataclasses import dataclass, replace
+from typing import Callable
 
 from .harakat import compare_word_harakat
 from .live import LiveRecitation, _OPENING, _extra_repeated_letters, _joined_negation, _word_key
@@ -26,7 +27,8 @@ class GuidedRecitation(LiveRecitation):
     def __init__(self, window: dict[int, str], *,
                  difficulty: int = DEFAULT_DIFFICULTY,
                  vocabulary: set[str] | None = None,
-                 gate_mode: str = "word"):
+                 gate_mode: str = "word",
+                 trace_event: Callable[..., None] | None = None):
         super().__init__(window)
         if gate_mode not in {"word", "ayah", "continuous"}:
             raise ValueError("Unknown gate mode")
@@ -49,6 +51,7 @@ class GuidedRecitation(LiveRecitation):
         self._segment = 0
         self._variation: _Variation | None = None
         self._target_variation: tuple[int, str] | None = None
+        self._trace_event = trace_event
 
     @property
     def ayah_end(self) -> int:
@@ -112,10 +115,16 @@ class GuidedRecitation(LiveRecitation):
         if not final and len(self.pending) <= max(3, ayah_len + 2):
             return
         if not self.pending:
+            if self._trace_event is not None:
+                target = self.words[self.retry_index]
+                self._trace_event("retry_waiting_for_speech", ayah=target.ayah,
+                                  word_index=target.index, expected_word=target.text)
             return
         index = self.retry_index
         expected = self.words[index].normalized
         steps = self._align_retry_phrase(index)
+        if self.difficulty <= 2 and steps is None:
+            steps = self._align_gentle_retry(index, expected)
         target_step = next((s for s in steps if s[0] == index), None) if steps else None
         if target_step is not None:
             _, p_start, p_end, kind = target_step
@@ -148,6 +157,7 @@ class GuidedRecitation(LiveRecitation):
         )
         variant = self._variant(expected, key) if len(target_tokens) == 1 else None
         weak_exact = (len(target_tokens) == 1 and key == expected and heard.borderline)
+        uncertain_pronunciation = key == expected and self._uncertain_pronunciation(heard)
         split = (self.profile.allow_soft_match and key == expected
                  and self._split_evidence(target_tokens))
         retry_again = self.profile.allow_soft_match and bool(
@@ -156,8 +166,18 @@ class GuidedRecitation(LiveRecitation):
         matched_retry = isolated_stem and self._supported(heard) and (
             heard.reliable or (self.profile.allow_borderline_exact and self._supported_borderline(heard))
         )
+        gentle_context = (
+            self.difficulty <= 2 and target_step is not None and kind == "soft"
+            and not target_only and variant in (
+                RecognitionVariant.SOUND, RecognitionVariant.WEAK_AYN, RecognitionVariant.CONTEXTUAL_SOUND,
+            )
+            and heard.reliable
+            and (heard.probability or 0.0) >= 0.8
+            and _word_key(heard.aligned_reference or "") == expected
+        )
         if (not matched_retry and retry_again and self.mistakes[index]["reason"] != "harakat"
-                and self._retry_supported(target_tokens, heard, expected, variant, weak_exact, split)):
+                and self._retry_supported(target_tokens, heard, expected, variant, weak_exact, split,
+                                          gentle_context=gentle_context)):
             observation = (index, key)
             matched_retry = self.profile.immediate_retry or self._target_variation == observation
             self._target_variation = None if matched_retry else observation
@@ -168,7 +188,7 @@ class GuidedRecitation(LiveRecitation):
             or (len(target_tokens) <= 3 and (key == expected or pausal)
                 and all(w.reliable for w in target_tokens))
         )
-        if matched_retry or exact_target:
+        if (matched_retry or exact_target) and not uncertain_pronunciation:
             if len(target_tokens) != 1 or pausal or matched_retry or kind == "joined":
                 heard = replace(heard, text=expected, reliable=True,
                                 pronunciation_evidence=False, tajweed_errors=(),
@@ -182,7 +202,19 @@ class GuidedRecitation(LiveRecitation):
                 if not errors:
                     self._match(index, heard)
         self.retry_result = ("correct" if self.mistakes[index]["corrected"]
-                             else "repeat" if retry_again else "incorrect")
+                             else "repeat" if retry_again or uncertain_pronunciation else "incorrect")
+        if self._trace_event is not None:
+            self._trace_event(
+                "retry_evaluated", ayah=self.words[index].ayah, word_index=self.words[index].index,
+                expected_word=self.words[index].text, heard_key=key,
+                heard_phrase=[word.text for word in self.pending], aligned_steps=steps,
+                exact_target=exact_target, accepted_variant=matched_retry,
+                supported_word=heard.reliable, stable_word=heard.stable,
+                uncertain_pronunciation=uncertain_pronunciation,
+                previously_flagged_for=self.mistakes[index]["reason"],
+                verified_pronunciation=heard.verified_pronunciation,
+                pronunciation_errors=heard.tajweed_errors, result=self.retry_result,
+            )
         if self.mistakes[index]["corrected"] and steps:
             for abs_w, ps, pe, step_kind in steps:
                 if abs_w < self.cursor or abs_w != self.cursor:
@@ -198,6 +230,41 @@ class GuidedRecitation(LiveRecitation):
         self.retry_index = None
         self.pending.clear()
         self._advance_ayah()
+
+    def _align_gentle_retry(self, index: int, expected: str) -> list[tuple[int, int, int, str]] | None:
+        """Rescue a unique target when unrelated neighboring tokens failed."""
+        if sum(self.ayah_start <= i < self.ayah_end for i in self.word_positions[expected]) != 1:
+            return None
+        verified = [
+            pos for pos, word in enumerate(self.pending)
+            if word.reliable and word.verified_pronunciation and _word_key(word.text) == expected
+        ]
+        if len(verified) == 1:
+            pos = verified[0]
+            return [(index, pos, pos + 1, "exact")]
+        if verified:
+            return None
+
+        contextual = []
+        for pos, word in enumerate(self.pending):
+            if (not word.reliable or not word.aligned_context or (word.probability or 0.0) < 0.8
+                    or _word_key(word.aligned_reference or "") != expected
+                    or self._variant(expected, _word_key(word.text)) != RecognitionVariant.CONTEXTUAL_SOUND):
+                continue
+            for delta in (-1, 1):
+                neighbor_index, neighbor_pos = index + delta, pos + delta
+                if not (self.ayah_start <= neighbor_index < self.ayah_end and 0 <= neighbor_pos < len(self.pending)):
+                    continue
+                neighbor = self.pending[neighbor_pos]
+                left, right = (neighbor, word) if delta < 0 else (word, neighbor)
+                if (neighbor.reliable and neighbor.verified_pronunciation and self._adjacent(left, right)
+                        and _word_key(neighbor.text) == self.words[neighbor_index].normalized):
+                    contextual.append(sorted([
+                        (index, pos, pos + 1, "soft"),
+                        (neighbor_index, neighbor_pos, neighbor_pos + 1, "exact"),
+                    ]))
+                    break
+        return contextual[0] if len(contextual) == 1 else None
 
     def _align_retry_phrase(self, index: int) -> list[tuple[int, int, int, str]] | None:
         ayah_len = self.ayah_end - self.ayah_start
@@ -310,12 +377,15 @@ class GuidedRecitation(LiveRecitation):
             return None
         return match_span(require_target=True, max_skips=1)
 
-    def _retry_supported(self, tokens, heard, expected, variant, weak_exact, split) -> bool:
+    def _retry_supported(self, tokens, heard, expected, variant, weak_exact, split, *, gentle_context: bool) -> bool:
         if weak_exact:
             return self.profile.allow_borderline_exact and self._supported_borderline(heard)
         if split:
             return self.profile.split_both_weak or sum(not w.reliable for w in tokens) == 1
-        if (not self.profile.allow_variation_retry or not self._supported(heard)
+        if variant in (RecognitionVariant.WEAK_AYN, RecognitionVariant.CONTEXTUAL_SOUND):
+            return gentle_context
+        if (not self.profile.allow_variation_retry
+                or not self._supported(replace(heard, stable=True) if gentle_context else heard)
                 or not (heard.reliable or (self.profile.allow_borderline_single_anchor and self._supported_borderline(heard)))
                 or len(expected) < self.profile.min_sound_length):
             return False
@@ -347,6 +417,9 @@ class GuidedRecitation(LiveRecitation):
             size = next((n for n in range(1, min(3, len(self.pending)) + 1)
                          if _word_key("".join(w.text for w in self.pending[:n])) == expected
                          and all(w.reliable for w in self.pending[:n])), None)
+            if key == expected and self._uncertain_pronunciation(heard):
+                self._record_match(heard, heard)
+                return
             pausal = (final or self.cursor + 1 == self.ayah_end or
                       (len(self.pending) > 1 and self.pending[1].start - heard.end >= 0.3))
             if (size is None and heard.reliable and pausal and expected.endswith("ة")
@@ -441,8 +514,16 @@ class GuidedRecitation(LiveRecitation):
                 continue
             break
 
+    @staticmethod
+    def _uncertain_pronunciation(heard: SpokenWord) -> bool:
+        return bool(heard.tajweed_errors) and not (heard.stable and heard.reliable)
+
     def _record_match(self, heard: SpokenWord, anchor: SpokenWord):
         if self.states.get(self.cursor) != "matched":
+            if self._uncertain_pronunciation(heard):
+                self.repeat_index = self.cursor
+                self.pending.clear()
+                return
             self._match(self.cursor, heard)
         self.earlier_word = self.preceding_word
         self.preceding_word = anchor
@@ -462,6 +543,8 @@ class GuidedRecitation(LiveRecitation):
             expected,
             key,
             extended_sounds=self.profile.allow_extended_sounds,
+            weak_ayn=self.difficulty <= 2,
+            gentle_level=self.difficulty,
             fuzzy_ratio=self.profile.fuzzy_ratio,
         )
 
@@ -662,6 +745,8 @@ class GuidedRecitation(LiveRecitation):
             return False
         if variant in (RecognitionVariant.VOWEL, RecognitionVariant.VOWEL_ECHO):
             return True
+        if variant in (RecognitionVariant.WEAK_AYN, RecognitionVariant.CONTEXTUAL_SOUND):
+            return self.difficulty <= 2
         if variant == RecognitionVariant.SOUND:
             return self.profile.allow_sound_variation
         if variant in (RecognitionVariant.ECHO, RecognitionVariant.DOUBLE_VOWEL_ECHO):
@@ -676,6 +761,10 @@ class GuidedRecitation(LiveRecitation):
 
     def _recognize_variation(self, heard: SpokenWord, key: str, variant: RecognitionVariant,
                              final: bool) -> bool:
+        if variant in (RecognitionVariant.WEAK_AYN, RecognitionVariant.CONTEXTUAL_SOUND):
+            return (heard.reliable and heard.aligned_context and (heard.probability or 0.0) >= 0.8
+                    and self._supported(replace(heard, stable=True) if final else heard)
+                    and _word_key(heard.aligned_reference or "") == self.words[self.cursor].normalized)
         if not (self._supported(heard) and self._allows_variation(variant)):
             return False
         before, after = self._neighbors(heard, handoff=self.profile.allow_handoff)

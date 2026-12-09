@@ -1,6 +1,8 @@
 """Live tracking: no false tail skips, stability, corrections, and streaming auth."""
-import uuid
+import json
 from types import SimpleNamespace
+import uuid
+import wave
 
 import numpy as np
 import pytest
@@ -592,6 +594,87 @@ def test_repeated_word_at_a_new_audio_position_is_not_deduplicated():
     assert stable.update(first + [repeated]) == [repeated]
 
 
+def test_gentle_stream_can_revise_an_unattested_guess_at_the_same_position():
+    guess = SpokenWord("انمت", 0.1, 0.8, aligned_reference="أَنْعَمْتَ")
+    exact = SpokenWord("أَنْعَمْتَ", 0.1, 0.8, verified_pronunciation=True)
+    tracker = GuidedRecitation({7: "أَنْعَمْتَ عَلَيْهِمْ"}, difficulty=1)
+    stable = StableWords(gentle_vocabulary=tracker.vocabulary)
+    stable.update([guess], expected_word="انعمت")
+    assert not stable.update([guess], expected_word="انعمت")
+    following = SpokenWord("عَلَيْهِمْ", 0.8, 1.2, verified_pronunciation=True)
+    tracker.accept(stable.update([exact, following], final=True), final=True)
+    assert tracker.completed
+    assert not tracker.mistakes
+
+
+def test_gentle_retry_accepts_bounded_consonant_variation_with_a_confirmed_neighbor():
+    for level in (1, 5):
+        tracker = GuidedRecitation({7: "عَلَيْهِمْ وَلَا ٱلضَّآلِّينَ"}, difficulty=level)
+        tracker.accept([
+            SpokenWord("عليهم", 0.0, 0.2), SpokenWord("ولا", 0.3, 0.5), SpokenWord("كتاب", 0.6, 0.9),
+        ], final=True)
+        tracker.begin_segment(ayah=7, word_index=2)
+        tracker.accept([
+            SpokenWord("وَلَا", 0.1, 0.4, verified_pronunciation=True),
+            SpokenWord("الدالين", 0.4, 1.0, stable=False, probability=0.9, aligned_reference="ٱلضَّآلِّينَ"),
+        ], final=True)
+        assert tracker.completed == (level == 1)
+        assert tracker.mistakes[2]["corrected"] == (level == 1)
+
+
+@pytest.mark.parametrize(("heard", "expected", "passing_levels"), [
+    ("سرات", "صِرَٰطَ", {1}),
+    ("المغزوب", "ٱلْمَغْضُوبِ", {1, 2}),
+    ("المغدوبي", "ٱلْمَغْضُوبِ", {1, 2}),
+    ("الكتاب", "ٱلْمَغْضُوبِ", set()),
+])
+def test_gentle_sound_changes_need_verified_context(heard, expected, passing_levels):
+    for level in (1, 2, 5):
+        for context in (False, True):
+            tracker = GuidedRecitation({7: expected}, difficulty=level, vocabulary={"الكتاب"})
+            tracker.accept([SpokenWord(
+                heard, 0.05, 0.9, probability=0.95, aligned_reference=expected, aligned_context=context,
+            )], final=True)
+            assert tracker.completed == (context and level in passing_levels)
+
+
+def test_gentle_retry_resolves_contextual_target_despite_a_later_misread():
+    for level in (1, 2, 5):
+        tracker = GuidedRecitation({7: "غَيْرِ ٱلْمَغْضُوبِ عَلَيْهِمْ وَلَا"}, difficulty=level)
+        tracker.accept([
+            SpokenWord("غير", 0, 0.2), SpokenWord("كتاب", 0.25, 0.5), SpokenWord("عليهم", 0.55, 0.8),
+        ])
+        tracker.begin_segment(ayah=7, word_index=1)
+        tracker.accept([
+            SpokenWord("المغزوب", 0.1, 0.6, probability=0.97,
+                       aligned_reference="ٱلْمَغْضُوبِ", aligned_context=True),
+            SpokenWord("عَلَيْهِمْ", 0.62, 1.0, verified_pronunciation=True),
+            SpokenWord("كتاب", 1.04, 1.5),
+        ], final=True)
+        assert tracker.mistakes[1]["corrected"] == (level <= 2)
+        if level <= 2:
+            assert tracker.states[2] == "matched"
+            assert 3 not in tracker.states
+
+
+def test_overlapping_articleless_copy_cannot_spoil_a_clean_retry():
+    tracker = GuidedRecitation({6: "ٱهْدِنَا ٱلصِّرَٰطَ ٱلْمُسْتَقِيمَ"}, difficulty=1)
+    tracker.accept(["اهدنا", "كتاب", "المستقيم"], final=True)
+    tracker.begin_segment(ayah=6, word_index=1)
+    words = [
+        SpokenWord("ٱهْدِنَا", 0.7, 1.5, verified_pronunciation=True),
+        SpokenWord("ٱلصِّرَٰطَ", 1.5, 2.4, verified_pronunciation=True),
+        SpokenWord("ٱلْمُسْتَقِيمَ", 2.41, 3.5, verified_pronunciation=True),
+    ]
+    stable = StableWords()
+    stable.update(words)
+    tracker.accept(stable.update(words))
+    duplicate = SpokenWord("مُسْتَقِيمٍ", 2.50, 3.56)
+    tracker.accept(stable.update([duplicate], final=True), final=True)
+    assert tracker.retry_result == "correct"
+    assert tracker.mistakes[1]["corrected"]
+
+
 def test_retiring_a_long_pause_preserves_newly_received_audio():
     buffer = AudioBuffer()
     buffer.pcm = bytearray(16000 * 10 * 2)
@@ -838,15 +921,22 @@ def test_guided_websocket_pause_resume_fatiha_preserves_active_ayah(
     assert saved[0]["correct_words"] == 17
 
 
+@pytest.mark.parametrize("record_trace", (False, True))
 def test_guided_websocket_isolates_retries_and_preserves_selection_on_pause(
-    streaming_client, monkeypatch,
+    streaming_client, monkeypatch, tmp_path, record_trace,
 ):
+    from app.config import settings
+    from app.services import recitation_trace
+
+    monkeypatch.setattr(settings, "recitation_trace", record_trace)
+    monkeypatch.setattr(recitation_trace, "TRACE_ROOT", tmp_path)
     client, fake = streaming_client
     transcripts = {6000: ["قُلْ", "اللَّهُ", "أَحَدٌ"], 7000: ["كتاب"],
                    8000: ["هُوَ"], 9000: ["اللَّهُ", "أَحَدٌ"]}
 
     def transcribe(audio):
-        return [SpokenWord(word, 0.05 + i * 0.15, 0.18 + i * 0.15)
+        return [SpokenWord(word, 0.05 + i * 0.15, 0.18 + i * 0.15,
+                           probability=np.float32(0.95))
                 for i, word in enumerate(transcripts.get(round(float(audio[0]) * 32768), []))]
 
     monkeypatch.setattr(fake, "transcribe_words", transcribe)
@@ -910,6 +1000,26 @@ def test_guided_websocket_isolates_retries_and_preserves_selection_on_pause(
     saved = client.get("/history", headers={"Authorization": f"Bearer {token}"}).json()["sessions"]
     assert len(saved) == 1
     assert saved[0]["mistakes"][0]["corrected"] is True
+    if not record_trace:
+        assert not list(tmp_path.iterdir())
+        return
+    [directory] = list(tmp_path.iterdir())
+    raw_events = (directory / "events.jsonl").read_text(encoding="utf-8")
+    assert token not in raw_events
+    events = [json.loads(line) for line in raw_events.splitlines()]
+    retries = [event for event in events if event["event"] == "retry_evaluated"]
+    assert [(event["expected_word"], event["heard_phrase"], event["result"]) for event in retries] == [
+        ("هُوَ", ["كتاب"], "incorrect"), ("هُوَ", ["هُوَ"], "correct")
+    ]
+    assert any(event["event"] == "decision" and event["feedback"]["needs_retry"] for event in events)
+    assert any(event["event"] == "decision" and event["candidates"]
+               and event["candidates"][0]["probability"] == pytest.approx(0.95) for event in events)
+    for retry, pcm_value in zip(retries, [7000, 8000]):
+        segment = next(event for event in events if event["event"] == "segment_started"
+                       and event["segment"] == retry["segment"])
+        with wave.open(str(directory / segment["audio"]), "rb") as audio:
+            assert (audio.getframerate(), audio.getnchannels(), audio.getsampwidth()) == (16000, 1, 2)
+            assert audio.readframes(1) == np.int16(pcm_value).tobytes()
 
 
 def test_live_feedback_arrives_before_stop_and_history_retains_correction(streaming_client):
@@ -1205,6 +1315,38 @@ def test_guided_retry_accepts_previous_words_or_full_ayah_with_wrong_word():
     assert mid_full.mistakes[2]["corrected"]
     assert mid_full.snapshot()["current_ayah"] == 2
     assert mid_full.states == {0: "matched", 1: "matched", 2: "matched", 3: "matched"}
+
+
+@pytest.mark.parametrize("level", [1, 10])
+def test_phrase_retry_requires_correcting_the_selected_word(level):
+    tracker = GuidedRecitation({1: "قُلْ هُوَ ٱللَّهُ أَحَدٌ"}, difficulty=level)
+    tracker.accept(["قل", "هو", "كتاب", "أحد"], final=True)
+    assert tracker.blocked
+    assert tracker.mistakes[2]["type"] == "incorrect"
+
+    tracker.begin_segment(ayah=1, word_index=2)
+    tracker.accept(["هو", "كتاب", "أحد"], final=True)
+    assert tracker.retry_result == "incorrect"
+    assert tracker.blocked
+    assert not tracker.mistakes[2]["corrected"]
+    assert 3 not in tracker.states
+
+    tracker.begin_segment(ayah=1, word_index=2)
+    tracker.accept(["هو", "الله", "أحد"], final=True)
+    assert tracker.retry_result == "correct"
+    assert tracker.mistakes[2]["corrected"]
+    assert tracker.completed
+
+
+def test_gentle_retry_can_verify_the_unique_target_despite_an_unaligned_neighbor():
+    tracker = GuidedRecitation({7: "غَيْرِ عَلَيْهِمْ وَلَا ٱلضَّآلِّينَ"}, difficulty=1)
+    tracker.accept([SpokenWord(t, i * 0.35, i * 0.35 + 0.25)
+                    for i, t in enumerate(["غير", "عليهم", "ولا", "كتاب"])], final=True)
+    tracker.begin_segment(ayah=7, word_index=3)
+    tracker.accept([SpokenWord("ولد", 0.1, 0.4),
+                    SpokenWord("ٱلضَّآلِّينَ", 0.4, 1.0, verified_pronunciation=True)], final=True)
+    assert tracker.retry_result == "correct"
+    assert tracker.completed
 
 
 def test_guided_retry_connected_negation_and_rejection_guards():

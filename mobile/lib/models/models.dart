@@ -21,17 +21,16 @@ abstract final class RecitationDifficulty {
       'Level ${clamp(level)} · ${tierName(level)}';
 
   static String description(int level) => switch (clamp(level)) {
-        <= 2 =>
-          'Forgives common letter/echo variations, splits, and pauses while catching wrong vowels.',
-        <= 4 =>
-          'Allows minor letter/vowel-length variations with strong context and repeat checks.',
-        <= 6 =>
-          'Balanced: catches wrong or skipped words while forgiving narrow sound/length slips.',
-        <= 8 =>
-          'Requires steady pacing and exact consonants with repeat checks.',
-        <= 9 =>
-          'Near-exact recitation; only minor low-confidence exact words pass.',
-        _ => 'Strictest mode: exact pronunciation and tajweed only.',
+        1 => 'Stops for clear wrong or missed words. Allows short-vowel slips.',
+        2 => 'Also catches clearly missed shadda. Allows short-vowel slips.',
+        3 => 'Also catches two or more short-vowel slips in the same word.',
+        4 => 'Also catches a single clear short-vowel mistake.',
+        5 => 'Also catches major mistakes in required madd.',
+        6 => 'Also catches clearly missing qalqalah at a stop.',
+        7 => 'Also catches clearly missing ghunnah on doubled noon or meem.',
+        8 => 'Also checks how words connect in ikhfāʾ, idghām and iqlāb.',
+        9 => 'Also checks clearly wrong madd and nasal durations.',
+        _ => 'Checks every supported Tajweed rule.',
       };
 
   static int fromStored(Object? value) {

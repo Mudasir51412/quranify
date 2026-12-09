@@ -409,7 +409,7 @@ class _ReciteScreenState extends State<ReciteScreen>
     final status = switch (_phase) {
       _Phase.connecting => 'Connecting to live recitation…',
       _Phase.listening => _feedback?.retryWord != null
-          ? 'Say the selected word, then pause briefly.'
+          ? 'Repeat the selected word on its own or with nearby words, then pause.'
           : repeatWord != null
               ? 'Repeat word ${repeatWord + 1} in ayah ${_feedback!.currentAyah} slowly.'
               : 'Listening · Ayah ${_feedback?.currentAyah ?? _fromAyah}',
